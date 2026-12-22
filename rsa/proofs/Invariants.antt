@@ -1,0 +1,69 @@
+-- Copyright 2026 The rsa-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rsa.crate.given use
+    key-bad_primes-given, key-has-given, key-inverts-given, key-primes_fit-given, key-product-given,
+    mgf-all_zero-given, mgf-mgf1-given, mgf-xor-given, mgf-zeros_first-given
+use Rattle.rsa.specs as specs
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from native.List use drop, get_or, length
+from std.List use ◌++◌
+from std.Path use ◌≡◌
+
+abbrev pub mgf-zeros_first {𝓁} : mgf-zeros_first-given {𝓁, _}
+mgf-zeros_first = record {
+  loop-i = λ now. (now.i ≤ length now.bytes.now)
+    × (specs.zeros_first now.bytes.now ≡ now.i + specs.zeros_first (drop now.i now.bytes.now));
+  loop-i-measure = λ now. length now.bytes - now.i;
+}
+
+abbrev pub mgf-xor {𝓁} : mgf-xor-given {𝓁, _}
+mgf-xor = record {
+  loop-i = λ now. (now.i ≤ length now.bytes.now)
+    × (now.out ++ specs.xor_from (drop now.i now.bytes.now) now.mask.now now.i ≡ specs.xor now.bytes.now now.mask.now);
+  loop-i-measure = λ now. length now.bytes - now.i;
+}
+
+abbrev pub mgf-mgf1 {𝓁} : mgf-mgf1-given {𝓁, _}
+mgf-mgf1 = record {
+  loop-counter = λ now. (now.counter ≤ now.count) × (now.h_len ≡ specs.hash_len now.hash)
+    × (now.count ≡ (now.len + specs.hash_len now.hash - 1) / specs.hash_len now.hash)
+    × (now.mask ≡ specs.mgf_blocks now.hash now.seed.now 0 now.counter);
+  loop-counter-measure = λ now. now.count - now.counter;
+}
+
+abbrev pub mgf-all_zero {𝓁} : mgf-all_zero-given {𝓁, _}
+mgf-all_zero = record {
+  loop-b = λ now. specs.all_zero now.bytes.now ≡ specs.all_zero now.b-iterator;
+}
+
+abbrev pub key-product {𝓁} : key-product-given {𝓁, _}
+key-product = record {
+  loop-p = λ now. now.all * specs.product now.p-iterator ≡ specs.product now.primes.now;
+}
+
+abbrev pub key-primes_fit {𝓁} : key-primes_fit-given {𝓁, _}
+key-primes_fit = record {
+  loop-p = λ now. specs.primes_fit now.primes.now now.bits ≡ specs.primes_fit now.p-iterator now.bits;
+}
+
+abbrev pub key-has {𝓁} : key-has-given {𝓁, _}
+key-has = record {
+  loop-p = λ now. specs.has now.primes.now now.q.now ≡ specs.has now.p-iterator now.q.now;
+}
+
+abbrev pub key-bad_primes {𝓁} : key-bad_primes-given {𝓁, _}
+key-bad_primes = record {
+  loop-i = λ now. (now.i ≤ length now.primes.now) × (now.two ≡ 2)
+    × (specs.bad_primes now.primes.now ≡ specs.bad_primes (drop now.i now.primes.now));
+  loop-i-measure = λ now. length now.primes - now.i;
+}
+
+abbrev pub key-inverts {𝓁} : key-inverts-given {𝓁, _}
+key-inverts = record {
+  loop-p = λ now. (now.one ≡ 1) × (specs.inverts now.de.now now.primes.now ≡ specs.inverts now.de.now now.p-iterator)
+    × ((i : ℕ) → i < length now.p-iterator → 2 ≤ get_or now.p-iterator i 0);
+}

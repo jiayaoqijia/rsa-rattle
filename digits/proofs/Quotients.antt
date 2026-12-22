@@ -1,0 +1,364 @@
+-- Copyright 2026 The num-bigint-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Division as a whole: both numbers are shifted, divided, and the rest is shifted back.
+from RattleGenerated.Prelude use ThisTarget
+mod Quotients {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use log2, suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.digits.crate.needs {𝓁} as needs
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_clones
+from Rattle.core.specs.Numbers.Bits use LeadingZeros
+from Rattle.core.specs.Traits.Clone use Appends, AreClones, Equal
+from Rattle.digits.specs use AreDigits, Writes, value, value_below, weight
+from Rattle.digits.specs.Lemmas.Values use
+    quotient_is, digits_append, digits_one, digits_take, found, nil_writes, nothing_above, shorter_is_less,
+    value-append, value-one, value_below-suc, value_fits, value_single, value_cut, weight-add, weight-suc
+from native.Bits use log2_self-le, lt-log2_self, two-pow-pos
+from native.List use drop, get_elem?, get_or, length, length-append, length-take_of_le, take
+from native.Nat use
+    div-add-mod, le_of_lt, mod-lt, pow-le-pow_right, div-eq_of_lt, div-lt_iff_lt-mul, mod-eq_of_lt, mul-div_cancel,
+    mul-le-mul_left, mul-le-mul_right, pow-add
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Numbers
+
+-- The top bit of a digit is set once its leading zeros are gone.
+pub normal : {t s : ℕ} → 0 < t → LeadingZeros 64 t s → (s < 64) × (suc t * 2 ^ s ≤ 2 ^ 64) × (2 ^ 63 ≤ t * 2 ^ s)
+normal {t} {s} more zeros =
+    let is = zeros.above_one more in
+    let k = log2 t in
+    let whole : 2 ^ suc k * 2 ^ s ≡ 2 ^ 64 = sym (pow-add 2 (suc k) s) ∙ ap (λ n. 2 ^ n) {y = 64} (omega only is) in
+    let half : 2 ^ k * 2 ^ s ≡ 2 ^ 63 = sym (pow-add 2 k s) ∙ ap (λ n. 2 ^ n) {y = 63} (omega only is) in
+    (omega only is, omega only (mul-le-mul_right (2 ^ s) (lt-log2_self t), whole),
+      omega only (mul-le-mul_right (2 ^ s) (log2_self-le t more), half))
+
+-- What a quotient of shifted numbers says of the numbers.
+shifted_back : (q r a b p : ℕ) → 0 < p → q * (b * p) + r ≡ a * p → r < b * p
+    → (q ≡ a / b) × (r / p ≡ a % b)
+shifted_back q r a b p more is less =
+    let first = quotient_is (q * b + r / p) (r % p) p {n = a * p}
+      (omega only (is, ap (λ it. it) (div-add-mod r p))) (mod-lt r more) in
+    let whole : q * b + r / p ≡ a = first.0 ∙ mul-div_cancel a more in
+    quotient_is q (r / p) b whole ((div-lt_iff_lt-mul more).1 less)
+
+-- ---- Shifted digits
+
+pub copied : {old new : List ℕ} → AreClones Equal old new → new ≡ old
+copied {old} {new} clones = equal_clones old new clones
+
+pub appended : {empty old new : List ℕ} → empty ≡ [] → Appends Equal empty old new → new ≡ old
+appended {old = old} none (clones, same, is) =
+    is ∙ ap (λ it. it ++ clones) none ∙ equal_clones old clones same
+
+pub appended_to : {A : Type 0} {old other new : List A} → Appends Equal old other new → new ≡ old ++ other
+appended_to {old} {other} (clones, same, is) = is ∙ ap (λ it. old ++ it) (equal_clones other clones same)
+
+-- A 0 at the top changes nothing.
+pub with_zero : {xs new : List ℕ} → AreDigits xs → new ≡ xs ++ [ 0 ]
+    → AreDigits new × (length new ≡ length xs + 1) × (value new ≡ value xs)
+with_zero {xs} {new} fit is =
+    (subst AreDigits (sym is) (digits_append fit (digits_one (omega only))),
+      ap length is ∙ length-append xs [ 0 ],
+      ap value is ∙ value-append xs [ 0 ] ∙ ap (λ it. value xs + it * weight (length xs)) (value-one 0) ∙ omega only)
+
+fits_shifted : {v w p : ℕ} → v < w → 0 < p → p ≤ 2 ^ 64 → v * p < w * 2 ^ 64
+fits_shifted {v} {w} {p} less more few =
+    let first : suc v * p ≤ w * p = mul-le-mul_right p less in
+    let second : w * p ≤ w * 2 ^ 64 = mul-le-mul_left w few in
+    omega only (first, second, more)
+
+pub dividing-shifted-shift_up-requires-clause-are_digits :
+    needs.dividing-shifted-shift_up-requires-clause-are_digits-goal
+dividing-shifted-shift_up-requires-clause-are_digits known =
+    subst AreDigits (sym known.deref_mut.ensures.before) known.with_zero-shifted.ensures.value.0
+
+pub dividing-shifted-returns-clause-unnamed-2 : needs.dividing-shifted-returns-clause-unnamed-2-goal
+dividing-shifted-returns-clause-unnamed-2 known =
+    let old = value known.args.digits.now in
+    let n = length known.args.digits.now in
+    let bits = known.args.bits in
+    let before = known.deref_mut.ensures.before in
+    let (_, longer, same) = known.with_zero-shifted.ensures.value in
+    let long = ap length before ∙ longer in
+    let is = ap value before ∙ same in
+    let made = known.shift_up.ensures in
+    let top : weight (length known.deref_mut.result.old) ≡ weight n * 2 ^ 64 = ap weight long ∙ weight-suc n in
+    let sum : value known.deref_mut.result.new + known.shift_up.result * (weight n * 2 ^ 64) ≡ old * 2 ^ bits =
+      ap (λ w. value known.deref_mut.result.new + known.shift_up.result * w) (sym top) ∙ made.unnamed-2
+      ∙ ap (λ it. it * 2 ^ bits) is in
+    let room : old * 2 ^ bits < weight n * 2 ^ 64 =
+      fits_shifted (value_fits known.args.digits.now n known.requires.are_digits) (two-pow-pos bits)
+        (pow-le-pow_right {n = 2} (omega only) {i = bits} {j = 64} (le_of_lt known.requires.unnamed-2.0)) in
+    let none : known.shift_up.result ≡ 0 = nothing_above (sym sum) room in
+    ap value (sym known.deref_mut.ensures.after)
+    ∙ omega only (sum, ap (λ it. it * (weight n * 2 ^ 64)) none)
+
+-- ---- The division
+
+-- What the shifted numbers promise to long division.
+mod _ {a b big small : List ℕ} {t s : ℕ} (few rest : ℕ) (of_a : AreDigits a) (of_b : AreDigits b)
+    (is_few : length b ≡ suc few) (is_rest : length a + 1 ≡ suc few + rest) (is_top : get_or b few 0
+      ≡ t) (some_top : 0 < t)
+    (zeros : LeadingZeros 64 t s)
+    (big_is : AreDigits big × (length big ≡ length a + 1)) (big_value : value big ≡ value a * 2 ^ s)
+    (small_is : AreDigits small × (length small ≡ length b + 1)) (small_value : value small ≡ value b * 2 ^ s) where
+  b_value : value b ≡ value_below b few + t * weight few
+  b_value = ap (value_below b) (is_few ∙ omega only) ∙ value_below-suc b few
+      ∙ ap (λ it. value_below b few + it * weight few) is_top
+
+  abbrev divisor : List ℕ
+  divisor = take (suc few) small
+
+  next_weight : weight (suc few) ≡ weight few * 2 ^ 64
+  next_weight = ap weight {y = few + 1} (omega only) ∙ weight-suc few
+
+  b_shifted : (value b * 2 ^ s < weight (suc few)) × (2 ^ 63 * weight few ≤ value b * 2 ^ s)
+  b_shifted =
+      let (_, above, below) = normal some_top zeros in
+      let least : 0 < 2 ^ s = two-pow-pos s in
+      let rest_small : suc (value_below b few) * 2 ^ s ≤ weight few * 2 ^ s =
+        mul-le-mul_right (2 ^ s) (value_fits b few of_b) in
+      let value_is : value b * 2 ^ s ≡ value_below b few * 2 ^ s + t * 2 ^ s * weight few =
+        ap (λ it. it * 2 ^ s) b_value ∙ omega only in
+      (omega only (value_is, rest_small, least, next_weight, mul-le-mul_right (weight few) above),
+        omega only (value_is, mul-le-mul_right (weight few) below))
+
+  -- The digit above the divisor is 0.
+  divisor_value : value divisor ≡ value b * 2 ^ s
+  divisor_value =
+      let parts = value_cut small (suc few) (omega only (small_is.1, is_few)) in
+      let less : value small < weight (suc few) = omega only (small_value, b_shifted.0) in
+      let none : value (drop (suc few) small) ≡ 0 = nothing_above parts less in
+      omega only (small_value, parts, ap (λ it. it * weight (suc few)) none)
+
+  divisor_long : length divisor ≡ suc few
+  divisor_long = length-take_of_le (suc few) small (omega only (small_is.1, is_few))
+
+  divisor_normal : 2 ^ 63 ≤ get_or divisor few 0
+  divisor_normal =
+      let parts : value divisor ≡ value_below divisor few + get_or divisor few 0 * weight few =
+        ap (value_below divisor) (divisor_long ∙ omega only) ∙ value_below-suc divisor few in
+      let low = value_fits divisor few (digits_take (suc few) small_is.0) in
+      let no : ¬ (get_or divisor few 0 + 1 ≤ 2 ^ 63) =
+        λ more. omega only (parts, low, divisor_value, b_shifted.1, mul-le-mul_right (weight few) more) in
+      omega only (no)
+
+  small_enough : value big < value divisor * weight rest
+  small_enough =
+      let long : length a ≡ few + rest = omega only (is_rest) in
+      let all : value a < weight few * weight rest =
+        subst (λ w. value a < w) (ap weight long ∙ weight-add few rest) (value_fits a (length a) of_a) in
+      let least : weight few ≤ value b = omega only (b_value, mul-le-mul_right (weight few) some_top) in
+      let more = mul-le-mul_right (2 ^ s) (mul-le-mul_right (weight rest) least) in
+      omega only (big_value, divisor_value, ap (λ it. it * weight rest) divisor_value, more, two-pow-pos s,
+        mul-le-mul_right (2 ^ s) all)
+
+-- The same, as the code has it: `n` digits in `b`, and what was read of them.
+mod _ {a b : List ℕ} {n t s : ℕ} (of_a : AreDigits a) (of_b : AreDigits b)
+    (is_n : n ≡ length b) (some_digits : 2 ≤ length b) (longer : length b ≤ length a)
+    (read : get_elem? b (n - 1) ≡ some t) (top : 0 < get_or b (length b - 1) 0) (zeros : LeadingZeros 64 t s) where
+  is_top : get_or b (length b - 1) 0 ≡ t
+  is_top = ap (λ k. get_or b (k - 1) 0) (sym is_n) ∙ (found b read).1
+
+  top_more : 0 < t
+  top_more = omega only (top, is_top)
+
+  few_zeros : s < 64
+  few_zeros = (normal top_more zeros).0
+
+  mod _ {big small big' small' : List ℕ} (big_is : AreDigits big × (length big ≡ length a + 1)) (big_value : value big
+      ≡ value a * 2 ^ s)
+      (small_is : AreDigits small × (length small ≡ length b + 1)) (small_value : value small ≡ value b * 2 ^ s)
+      (same_big : big' ≡ big) (same_small : small' ≡ take n small) where
+    enough : length b ≡ suc (length b - 1)
+    enough = omega only (some_digits)
+
+    is_divisor : small' ≡ take (suc (length b - 1)) small
+    is_divisor = same_small ∙ ap (λ k. take k small) (is_n ∙ enough)
+
+    ready_digits : AreDigits big' × AreDigits small'
+    ready_digits = (subst AreDigits (sym same_big) big_is.0,
+        subst AreDigits (sym same_small) (digits_take n small_is.0))
+
+    ready_normal : 2 ^ 63 ≤ get_or small' (length small' - 1) 0
+    ready_normal =
+        let long = divisor_long (length b - 1) (length a + 1 - length b) of_a of_b enough
+          (omega only (enough, longer)) is_top top_more zeros big_is big_value small_is small_value in
+        let is = divisor_normal (length b - 1) (length a + 1 - length b) of_a of_b enough
+          (omega only (enough, longer)) is_top top_more zeros big_is big_value small_is small_value in
+        subst (λ d. 2 ^ 63 ≤ get_or d (length d - 1) 0) (sym is_divisor)
+          (subst (λ k. 2 ^ 63 ≤ get_or (take (suc (length b - 1)) small) k 0)
+            {x = length b - 1} {y = length (take (suc (length b - 1)) small) - 1} (omega only (long)) is)
+
+    ready_small : value big' < value small' * weight (length big' - length small')
+    ready_small =
+        let long = divisor_long (length b - 1) (length a + 1 - length b) of_a of_b enough
+          (omega only (enough, longer)) is_top top_more zeros big_is big_value small_is small_value in
+        let is = small_enough (length b - 1) (length a + 1 - length b) of_a of_b enough
+          (omega only (enough, longer)) is_top top_more zeros big_is big_value small_is small_value in
+        subst (λ x. value x < value small' * weight (length x - length small')) (sym same_big)
+          (subst (λ d. value big < value d * weight (length big - length d)) (sym is_divisor)
+            (subst (λ k. value big < value (take (suc (length b - 1)) small) * weight k)
+              {x = length a + 1 - length b} {y = length big - length (take (suc (length b - 1)) small)}
+              (omega only (long, big_is.1, enough)) is))
+
+    divided_by : value small' ≡ value b * 2 ^ s
+    divided_by =
+        ap value is_divisor
+        ∙ divisor_value (length b - 1) (length a + 1 - length b) of_a of_b enough
+            (omega only (enough, longer)) is_top top_more zeros big_is big_value small_is small_value
+
+    -- What comes out is the quotient and the rest, once the shift is undone.
+    finished : {q left : ℕ} → q * value small' + left ≡ value big' → left < value small'
+        → (q ≡ value a / value b) × (left / 2 ^ s ≡ value a % value b)
+    finished {q} {left} made less =
+        shifted_back q left (value a) (value b) (2 ^ s) (two-pow-pos s)
+          (ap (λ it. q * it + left) (sym divided_by) ∙ made ∙ ap value same_big ∙ big_value)
+          (subst (λ it. left < it) divided_by less)
+
+-- ---- Goals of the long division
+
+pub dividing-divide_shifted-shifted-divisor-requires-clause-unnamed-2 :
+    needs.dividing-divide_shifted-shifted-divisor-requires-clause-unnamed-2-goal
+dividing-divide_shifted-shifted-divisor-requires-clause-unnamed-2 known =
+    (few_zeros known.requires.are_digits.0 known.requires.are_digits.1 known.len-few.ensures.value
+        known.requires.unnamed-2.0 known.requires.unnamed-2.1 known.element-b.is known.requires.top
+        known.leading_zeros-bits.ensures.value,
+      omega only (known.requires.unnamed-2))
+
+pub dividing-divide_shifted-shifted-rest-requires-clause-unnamed-2 :
+    needs.dividing-divide_shifted-shifted-rest-requires-clause-unnamed-2-goal
+dividing-divide_shifted-shifted-rest-requires-clause-unnamed-2 known =
+    (few_zeros known.requires.are_digits.0 known.requires.are_digits.1 known.len-few.ensures.value
+        known.requires.unnamed-2.0 known.requires.unnamed-2.1 known.element-b.is known.requires.top
+        known.leading_zeros-bits.ensures.value,
+      omega only (known.requires.unnamed-2))
+
+pub dividing-divide_shifted-divide_long-quotient-requires-clause-are_digits :
+    needs.dividing-divide_shifted-divide_long-quotient-requires-clause-are_digits-goal
+dividing-divide_shifted-divide_long-quotient-requires-clause-are_digits known =
+    ready_digits known.requires.are_digits.0 known.requires.are_digits.1 known.len-few.ensures.value
+        known.requires.unnamed-2.0 known.requires.unnamed-2.1 known.element-b.is known.requires.top
+        known.leading_zeros-bits.ensures.value
+        known.shifted-rest.ensures.are_digits known.shifted-rest.ensures.unnamed-2
+        known.shifted-divisor.ensures.are_digits known.shifted-divisor.ensures.unnamed-2
+        known.deref_mut.ensures.before
+        (known.index.ensures.value ∙ ap (take known.len-few.result) known.deref.ensures.value)
+
+pub dividing-divide_shifted-divide_long-quotient-requires-clause-is_normal :
+    needs.dividing-divide_shifted-divide_long-quotient-requires-clause-is_normal-goal
+dividing-divide_shifted-divide_long-quotient-requires-clause-is_normal known =
+    ready_normal known.requires.are_digits.0 known.requires.are_digits.1 known.len-few.ensures.value
+        known.requires.unnamed-2.0 known.requires.unnamed-2.1 known.element-b.is known.requires.top
+        known.leading_zeros-bits.ensures.value
+        known.shifted-rest.ensures.are_digits known.shifted-rest.ensures.unnamed-2
+        known.shifted-divisor.ensures.are_digits known.shifted-divisor.ensures.unnamed-2
+        known.deref_mut.ensures.before
+        (known.index.ensures.value ∙ ap (take known.len-few.result) known.deref.ensures.value)
+
+pub dividing-divide_shifted-divide_long-quotient-requires-clause-small :
+    needs.dividing-divide_shifted-divide_long-quotient-requires-clause-small-goal
+dividing-divide_shifted-divide_long-quotient-requires-clause-small known =
+    ready_small known.requires.are_digits.0 known.requires.are_digits.1 known.len-few.ensures.value
+        known.requires.unnamed-2.0 known.requires.unnamed-2.1 known.element-b.is known.requires.top
+        known.leading_zeros-bits.ensures.value
+        known.shifted-rest.ensures.are_digits known.shifted-rest.ensures.unnamed-2
+        known.shifted-divisor.ensures.are_digits known.shifted-divisor.ensures.unnamed-2
+        known.deref_mut.ensures.before
+        (known.index.ensures.value ∙ ap (take known.len-few.result) known.deref.ensures.value)
+
+pub dividing-divide_shifted-shift_down-requires-clause-unnamed-2 :
+    needs.dividing-divide_shifted-shift_down-requires-clause-unnamed-2-goal
+dividing-divide_shifted-shift_down-requires-clause-unnamed-2 known =
+    few_zeros known.requires.are_digits.0 known.requires.are_digits.1 known.len-few.ensures.value
+        known.requires.unnamed-2.0 known.requires.unnamed-2.1 known.element-b.is known.requires.top
+        known.leading_zeros-bits.ensures.value
+
+pub dividing-divide_shifted-returns-clause-quotient :
+    needs.dividing-divide_shifted-returns-clause-quotient-goal
+dividing-divide_shifted-returns-clause-quotient known =
+    let made = known.divide_long-quotient.ensures in
+    let is = finished known.requires.are_digits.0 known.requires.are_digits.1 known.len-few.ensures.value
+        known.requires.unnamed-2.0 known.requires.unnamed-2.1 known.element-b.is known.requires.top
+        known.leading_zeros-bits.ensures.value
+        known.shifted-rest.ensures.are_digits known.shifted-rest.ensures.unnamed-2
+        known.shifted-divisor.ensures.are_digits known.shifted-divisor.ensures.unnamed-2
+        known.deref_mut.ensures.before
+        (known.index.ensures.value
+          ∙ ap (take known.len-few.result) known.deref.ensures.value) made.unnamed-2 made.less in
+    subst (Writes known.borrow-trim.new) is.0 known.trim.ensures.value
+
+pub dividing-divide_shifted-returns-clause-rest :
+    needs.dividing-divide_shifted-returns-clause-rest-goal
+dividing-divide_shifted-returns-clause-rest known =
+    let made = known.divide_long-quotient.ensures in
+    let is = finished known.requires.are_digits.0 known.requires.are_digits.1 known.len-few.ensures.value
+        known.requires.unnamed-2.0 known.requires.unnamed-2.1 known.element-b.is known.requires.top
+        known.leading_zeros-bits.ensures.value
+        known.shifted-rest.ensures.are_digits known.shifted-rest.ensures.unnamed-2
+        known.shifted-divisor.ensures.are_digits known.shifted-divisor.ensures.unnamed-2
+        known.deref_mut.ensures.before
+        (known.index.ensures.value
+          ∙ ap (take known.len-few.result) known.deref.ensures.value) made.unnamed-2 made.less in
+    let back : value known.borrow-deref_mut-2.new
+        ≡ value known.deref_mut.result.new / 2 ^ known.leading_zeros-bits.result =
+      ap value (sym known.deref_mut-2.ensures.after) ∙ known.shift_down.ensures.unnamed-2
+      ∙ ap (λ xs. value xs / 2 ^ known.leading_zeros-bits.result)
+          (known.deref_mut-2.ensures.before ∙ sym known.deref_mut.ensures.after) in
+    subst (Writes known.borrow-trim-2.new) (back ∙ is.1) known.trim-2.ensures.value
+
+-- ---- Goals of the other cases
+
+pub dividing-div_rem-returns-then-many-few-clause-quotient :
+    needs.dividing-div_rem-returns-then-many-few-clause-quotient-goal
+dividing-div_rem-returns-then-many-few-clause-quotient known =
+    let a = known.args.a.now in
+    let b = known.args.b.now in
+    let some_digits = known.requires.unnamed-2 in
+    let less : value a < value b =
+      shorter_is_less a b known.requires.are_digits.0
+        (omega only (known.if-many-few.is, known.count-many.ensures.value, known.len-few.ensures.value))
+        (some_digits.1 some_digits.0) in
+    subst (λ xs. Writes xs (value a / value b)) (sym known.new.ensures.value)
+      (subst (Writes []) (sym (div-eq_of_lt less)) nil_writes)
+
+pub dividing-div_rem-returns-then-many-few-clause-rest :
+    needs.dividing-div_rem-returns-then-many-few-clause-rest-goal
+dividing-div_rem-returns-then-many-few-clause-rest known =
+    let a = known.args.a.now in
+    let b = known.args.b.now in
+    let some_digits = known.requires.unnamed-2 in
+    let less : value a < value b =
+      shorter_is_less a b known.requires.are_digits.0
+        (omega only (known.if-many-few.is, known.count-many.ensures.value, known.len-few.ensures.value))
+        (some_digits.1 some_digits.0) in
+    subst (Writes known.borrow-trim.new)
+      (ap value (copied known.to_vec-rest.ensures.value) ∙ sym (mod-eq_of_lt less)) known.trim.ensures.value
+
+pub dividing-div_rem-returns-then-few-eq1-clause-quotient :
+    needs.dividing-div_rem-returns-then-few-eq1-clause-quotient-goal
+dividing-div_rem-returns-then-few-eq1-clause-quotient known =
+    let b = known.args.b.now in
+    let is : value b ≡ known.element-b.value =
+      value_single b (omega only (known.if-few-eq1.is, known.len-few.ensures.value)) (found b known.element-b.is).1 in
+    let before = known.vec!deref_mut.ensures.before ∙ copied known.to_vec-quotient.ensures.value in
+    subst (Writes known.borrow-trim-then-few-eq1.new)
+      (ap value (sym known.vec!deref_mut.ensures.after) ∙ known.vec!divide_by_digit.ensures.unnamed-2
+        ∙ ap (λ xs. value xs / known.element-b.value) before ∙ ap (λ n. value known.args.a.now / n) (sym is))
+      known.trim-then-few-eq1.ensures.value
+
+pub dividing-div_rem-returns-then-few-eq1-clause-rest :
+    needs.dividing-div_rem-returns-then-few-eq1-clause-rest-goal
+dividing-div_rem-returns-then-few-eq1-clause-rest known =
+    let b = known.args.b.now in
+    let is : value b ≡ known.element-b.value =
+      value_single b (omega only (known.if-few-eq1.is, known.len-few.ensures.value)) (found b known.element-b.is).1 in
+    let before = known.vec!deref_mut.ensures.before ∙ copied known.to_vec-quotient.ensures.value in
+    subst (Writes known.borrow-trim-then-few-eq1-2.new)
+      (ap value known.vec!from_array-rest.ensures.value ∙ value-one known.vec!divide_by_digit.result
+        ∙ known.vec!divide_by_digit.ensures.rest
+        ∙ ap (λ xs. value xs % known.element-b.value) before ∙ ap (λ n. value known.args.a.now % n) (sym is))
+      known.trim-then-few-eq1-2.ensures.value

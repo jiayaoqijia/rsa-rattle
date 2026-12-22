@@ -1,0 +1,98 @@
+-- Copyright 2026 The rsa-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- MGF1, and the loops over bytes.
+from RattleGenerated.Prelude use ThisTarget
+mod Mgf {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.rsa.crate.needs {𝓁} as needs
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.digits.specs.Lemmas.Values use found
+from RattleGenerated.Prelude use bit_xor, inl, inr
+from Rattle.rsa.specs use hash, i2osp, mgf_blocks, xor_from, zeros_first
+from Rattle.rsa.specs.Lemmas.Bytes use appended
+from Rattle.rsa.specs.Lemmas.Lists use blocks_last, xor_step
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_clones
+from native.List use get_or-eq_default, drop, drop_of_length-le, get_or, length
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub mgf-xor-loop-i-preserved : needs.mgf-xor-loop-i-preserved-goal
+mgf-xor-loop-i-preserved known =
+    let i = known.loop-i.i in
+    let b = known.element-bytes.value in
+    let out = known.loop-i.out in
+    let bytes = known.args.bytes.now in
+    let mask = known.args.mask.now in
+    let (_, whole) = known.loop-i.invariant in
+    let next : drop i bytes ≡ b ∷ drop (i + 1) bytes = drop_next bytes i known.element-bytes.is in
+    let pushed : known.borrow-push.new ≡ out ++ [ bit_xor b (get_or mask i 0) ] =
+      let m_is : known.if-i-len.m ≡ get_or mask i 0 =
+        elim known.if-i-len.branch [
+          inl way ↦ way.m-is ∙ sym (found mask way.element-mask.is).1
+        | inr way ↦ way.m-is ∙ sym (get_or-eq_default mask 0 (omega only (way.if-i-len.is, known.len-2.ensures.value)))
+        ] in
+      known.push.ensures.value ∙ ap (λ m. out ++ [ bit_xor b m ]) m_is in
+    (omega only (known.loop-i-test.is, known.len.ensures.value, known.i.is, known.loop-i.invariant.0),
+      ap (λ it. it ++ xor_from (drop known.i.result bytes) mask known.i.result) pushed
+        ∙ ap (λ k. (out ++ [ bit_xor b (get_or mask i 0) ]) ++ xor_from (drop k bytes) mask k) known.i.is
+        ∙ sym (xor_step out (drop (i + 1) bytes) mask b i)
+        ∙ ap (λ it. out ++ xor_from it mask i) (sym next)
+        ∙ whole)
+
+pub mgf-xor-returns : needs.mgf-xor-returns-goal
+mgf-xor-returns known =
+    let i = known.loop-i.i in
+    let bytes = known.args.bytes.now in
+    let (_, whole) = known.loop-i.invariant in
+    let empty : drop i bytes ≡ [] =
+      drop_of_length-le bytes (omega only (known.loop-i-test.is, known.len.ensures.value)) in
+    sym (append-nil known.loop-i.out) ∙ ap (λ it. known.loop-i.out ++ xor_from it known.args.mask.now i) (sym empty)
+      ∙ whole
+
+pub mgf-zeros_first-loop-i-preserved : needs.mgf-zeros_first-loop-i-preserved-goal
+mgf-zeros_first-loop-i-preserved known =
+    let i = known.loop-i.i in
+    let bytes = known.args.bytes.now in
+    let (_, whole) = known.loop-i.invariant in
+    let next : drop i bytes ≡ known.element-bytes.value ∷ drop (i + 1) bytes = drop_next bytes i known.element-bytes.is in
+    let step : zeros_first (drop i bytes) ≡ suc (zeros_first (drop (i + 1) bytes)) =
+      ap zeros_first next ∙ ap (λ v. zeros_first (v ∷ drop (i + 1) bytes)) known.if-bytes-eq0.is in
+    (omega only (known.if-i-len.is, known.len.ensures.value, known.i.is),
+      whole ∙ omega only (step, known.i.is) ∙ ap (λ k. k + zeros_first (drop k bytes)) (sym known.i.is))
+
+pub mgf-zeros_first-returns : needs.mgf-zeros_first-returns-goal
+mgf-zeros_first-returns known =
+    let i = known.loop-i.i in
+    let bytes = known.args.bytes.now in
+    let (_, whole) = known.loop-i.invariant in
+    elim known.not-then-i-len.branch [
+      inl way ↦
+        let empty : drop i bytes ≡ [] =
+          drop_of_length-le bytes (omega only (way.if-i-len.is, known.len.ensures.value)) in
+        sym (whole ∙ ap (λ it. i + zeros_first it) empty ∙ omega only)
+    | inr way ↦
+        let next : drop i bytes ≡ way.element-bytes.value ∷ drop (i + 1) bytes = drop_next bytes i way.element-bytes.is in
+        let stop : zeros_first (drop i bytes) ≡ 0 = ap zeros_first next ∙ grind only (way.if-bytes-eq0.is) in
+        sym (whole ∙ ap (λ it. i + it) stop ∙ omega only)
+    ]
+
+pub mgf-mgf1-loop-counter-preserved : needs.mgf-mgf1-loop-counter-preserved-goal
+mgf-mgf1-loop-counter-preserved known =
+    let c = known.loop-counter.counter in
+    let (below, h_is, count_is, mask_is) = known.loop-counter.invariant in
+    let input : known.deref.result.now ≡ known.args.seed.now ++ i2osp c 4 =
+      known.deref.ensures.value ∙ appended known.extend_from_slice.ensures.value
+        ∙ ap (λ it. it ++ known.counter_bytes.result) (equal_clones _ _ known.to_vec-input.ensures.value)
+        ∙ ap (λ it. known.args.seed.now ++ it) known.counter_bytes.ensures.value in
+    let block : known.deref-2.result.now ≡ hash known.args.hash (known.args.seed.now ++ i2osp c 4) =
+      known.deref-2.ensures.value ∙ known.digest.ensures.value ∙ ap (hash known.args.hash) input in
+    (omega only (known.loop-counter-test.is, known.counter.is), h_is, count_is,
+      appended known.extend_from_slice-2.ensures.value
+        ∙ ap (λ it. it ++ known.deref-2.result.now) mask_is ∙ ap (λ it. mgf_blocks known.args.hash known.args.seed.now 0 c ++ it) block
+        ∙ ap (λ k. mgf_blocks known.args.hash known.args.seed.now 0 c ++ hash known.args.hash (known.args.seed.now ++ i2osp k 4))
+            {x = c} {y = 0 + c} (omega only)
+        ∙ sym (blocks_last known.args.hash known.args.seed.now 0 c)
+        ∙ ap (mgf_blocks known.args.hash known.args.seed.now 0) {x = suc c} {y = known.counter.result}
+            (omega only (known.counter.is)))

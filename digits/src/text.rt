@@ -1,0 +1,80 @@
+// Copyright 2026 The num-bigint-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Numbers from and to text.
+
+use crate::radix::{of_radix, to_radix};
+
+/// The number that the text writes, without a sign. A `_` after the first digit counts for nothing.
+pub fn parse(text: &[u8], radix: u64) -> Option<Vec<u64>>
+    requires { (2 ≤ radix) × (radix ≤ 36) }
+    ensures {
+        elim result [
+          Some digits ↦ specs.IsNumeral radix text.now (specs.value digits) × specs.Writes digits (specs.value digits)
+        | None ↦ (n : ℕ) → ¬ specs.IsNumeral radix text.now n
+        ]
+    }
+{
+    if text.is_empty() || text[0] == b'_' {
+        return None;
+    }
+    let mut symbols = Vec::with_capacity(text.len());
+    let mut i = 0;
+    while i < text.len() {
+        if text[i] != b'_' {
+            symbols.push(digit_value(text[i]));
+        }
+        i += 1;
+    }
+    of_radix(&symbols, radix)
+}
+
+/// What a digit or a letter stands for, and 36 for all else.
+#[inline]
+fn digit_value(byte: u8) -> u8
+    ensures { result ≡ specs.char.digit_value byte }
+{
+    if b'0' <= byte && byte <= b'9' {
+        byte - b'0'
+    } else if b'a' <= byte && byte <= b'z' {
+        byte - b'a' + 10
+    } else if b'A' <= byte && byte <= b'Z' {
+        byte - b'A' + 10
+    } else {
+        36
+    }
+}
+
+/// The number as text in this base.
+pub fn show(digits: &[u64], radix: u64, is_upper: bool) -> String
+    requires { specs.AreDigits digits.now × specs.IsTrimmed digits.now × (2 ≤ radix) × (radix ≤ 36) }
+    ensures { result ≡ specs.text is_upper radix (specs.value digits.now) }
+{
+    let symbols = to_radix(digits, radix);
+    let mut i = symbols.len();
+    if i == 0 {
+        let mut zero = String::new();
+        zero.push('0');
+        return zero;
+    }
+    let mut text = String::with_capacity(i);
+    while i > 0 {
+        i -= 1;
+        text.push(symbol(symbols[i], is_upper) as char);
+    }
+    text
+}
+
+#[inline]
+fn symbol(digit: u8, is_upper: bool) -> u8
+    requires { digit < 36 }
+    ensures { (result ≡ specs.writing.symbol is_upper digit) × (result < 0x80) }
+{
+    if digit < 10 {
+        b'0' + digit
+    } else if is_upper {
+        b'A' - 10 + digit
+    } else {
+        b'a' - 10 + digit
+    }
+}

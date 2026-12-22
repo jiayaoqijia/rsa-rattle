@@ -1,0 +1,64 @@
+-- Copyright 2026 The num-bigint-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Counting the bits that are 1 in two parts.
+
+from Prim.Native.Nat use log2, suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Bits use count_ones
+from native.Bits use lt-log2_self, test_bit, test_bit-mod-two-pow, test_bit_def, two-pow-pos
+from native.Bool use eqb
+from native.Nat use div-div-eq-div-mul, div-eq_of_lt, mod-lt, pow-add
+from std.Bool use cond
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+bit_is : (n w : ℕ) → n / 2 ^ w % 2 ≡ cond (test_bit n w) 1 0
+bit_is n w = rw (test_bit_def n w) (go (n / 2 ^ w % 2) (mod-lt (n / 2 ^ w) (omega only)))
+  where
+    go : (b : ℕ) → b < 2 → b ≡ cond (eqb b 1) 1 0
+    go zero _ = refl
+    go (suc zero) _ = refl
+    go (suc (suc _)) big = absurd (omega only (big))
+
+-- The same low bits give the same count.
+pub count_alike : (w a b : ℕ) → ((i : ℕ) → i < w → test_bit a i ≡ test_bit b i) → count_ones w a ≡ count_ones w b
+count_alike zero _ _ _ = refl
+count_alike (suc w) a b same =
+    omega only (bit_is a w ∙ ap (λ it. cond it 1 0) (same w (omega only)) ∙ sym (bit_is b w),
+      count_alike w a b λ i below. same i (omega only (below)))
+
+pub count_low : (w n : ℕ) → count_ones w (n % 2 ^ w) ≡ count_ones w n
+count_low w n = count_alike w (n % 2 ^ w) n λ i below. grind only (test_bit-mod-two-pow w n i, below)
+
+pub count_split : (n k v : ℕ) → count_ones (n + k) v ≡ count_ones k v + count_ones n (v / 2 ^ k)
+count_split zero k v = ap (λ it. count_ones it v) {y = k} (omega only) ∙ omega only
+count_split (suc n) k v =
+    let first : count_ones (suc n + k) v ≡ count_ones (suc (n + k)) v =
+      ap (λ it. count_ones it v) {y = suc (n + k)} (omega only) in
+    let bit : v / 2 ^ k / 2 ^ n ≡ v / 2 ^ (n + k) =
+      div-div-eq-div-mul v (2 ^ k) (2 ^ n)
+      ∙ ap (λ it. v / it) (sym (pow-add 2 k n) ∙ ap (λ it. 2 ^ it) {y = n + k} (omega only)) in
+    first ∙ omega only (count_split n k v, ap (λ it. it % 2) bit)
+
+count_none : (w : ℕ) → count_ones w 0 ≡ 0
+count_none zero = refl
+count_none (suc w) = omega only (count_none w, bit_is 0 w, div-eq_of_lt (two-pow-pos w))
+
+longer_count : (n k v : ℕ) → v < 2 ^ k → count_ones (n + k) v ≡ count_ones k v
+longer_count n k v small =
+    count_split n k v
+    ∙ omega only (ap (count_ones n) (div-eq_of_lt small) ∙ count_none n)
+
+-- Any width that has room for the number gives the same count.
+pub count_any : (a b v : ℕ) → v < 2 ^ a → v < 2 ^ b → count_ones a v ≡ count_ones b v
+count_any a b v in_a in_b =
+    let cases : (a ≤ b) ⊎ (b ≤ a) = omega only in
+    elim cases [
+      inl below ↦ sym (ap (λ it. count_ones it v) {x = b} {y = b - a + a} (omega only below)
+          ∙ longer_count (b - a) a v in_a)
+    | inr above ↦ ap (λ it. count_ones it v) {x = a} {y = a - b + b} (omega only above) ∙ longer_count (a - b) b v in_b
+    ]
+
+pub count_ones_is : (w v : ℕ) → v < 2 ^ w → count_ones w v ≡ count_ones (log2 v + 1) v
+count_ones_is w v small =
+    count_any w (log2 v + 1) v small (subst (λ it. v < 2 ^ it) {x = suc (log2 v)} (omega only) (lt-log2_self v))

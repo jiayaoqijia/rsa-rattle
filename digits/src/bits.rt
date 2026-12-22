@@ -1,0 +1,143 @@
+// Copyright 2026 The num-bigint-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Single bits, and what is done to all bits of two numbers.
+
+use crate::comparing::trim;
+use crate::count;
+use crate::growing::lengthen;
+
+ghost { from native.List use get_or };
+
+/// How many bits it takes to write the number. 0 takes none.
+pub fn width(digits: &[u64]) -> u64
+    requires { specs.AreDigits digits.now × specs.IsTrimmed digits.now }
+    ensures { specs.IsWidth result (specs.value digits.now) }
+{
+    let count = count(digits);
+    if count == 0 {
+        return 0;
+    }
+    count as u64 * 64 - digits[count - 1].leading_zeros() as u64
+}
+
+/// Which bit of the number is its lowest 1.
+pub fn lowest_one(digits: &[u64]) -> Option<u64>
+    requires { specs.AreDigits digits.now }
+    ensures { specs.bits.IsLowestOne result (specs.value digits.now) }
+{
+    let mut i = 0;
+    let count = count(digits);
+    while i < count {
+        if digits[i] != 0 {
+            return Some(i as u64 * 64 + digits[i].trailing_zeros() as u64);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// How many bits are 1.
+pub fn count_ones(digits: &[u64]) -> u64
+    requires { specs.AreDigits digits.now }
+    ensures { result ≡ specs.ones (specs.value digits.now) }
+{
+    let mut ones = 0;
+    let mut i = 0;
+    let count = count(digits);
+    while i < count {
+        ones += digits[i].count_ones() as u64;
+        i += 1;
+    }
+    ones
+}
+
+/// Whether the bit that counts `2^i` is 1.
+pub fn has_bit(digits: &[u64], i: u64) -> bool
+    requires { specs.AreDigits digits.now }
+    ensures { result ≡ specs.test_bit (specs.value digits.now) i }
+{
+    let at = (i / 64) as usize;
+    if at >= digits.len() {
+        return false;
+    }
+    digits[at] >> (i % 64) & 1 == 1
+}
+
+/// What is done to two bits.
+pub trait Join: Copy + Drop {
+    /// The same on whole numbers.
+    ghost join: { ℕ → ℕ → ℕ };
+
+    /// It does the same to each bit, wherever that stands.
+    ghost splits: {
+        (k x y above_x above_y : ℕ) → x < 2 ^ k → y < 2 ^ k
+            → join (x + above_x * 2 ^ k) (y + above_y * 2 ^ k) ≡ join x y + join above_x above_y * 2 ^ k
+    };
+
+    fn digit(self, x: u64, y: u64) -> u64
+        ensures { result ≡ join x y };
+}
+
+#[derive(Clone, Copy, Drop)]
+pub struct Both;
+
+#[derive(Clone, Copy, Drop)]
+pub struct Either;
+
+#[derive(Clone, Copy, Drop)]
+pub struct OneOf;
+
+impl Join for Both {
+    ghost join = { bit_and };
+
+    #[inline]
+    fn digit(self, x: u64, y: u64) -> u64 {
+        x & y
+    }
+}
+
+impl Join for Either {
+    ghost join = { bit_or };
+
+    #[inline]
+    fn digit(self, x: u64, y: u64) -> u64 {
+        x | y
+    }
+}
+
+impl Join for OneOf {
+    ghost join = { bit_xor };
+
+    #[inline]
+    fn digit(self, x: u64, y: u64) -> u64 {
+        x ^ y
+    }
+}
+
+/// Does it to each bit of the two numbers, in place.
+pub fn join_with<J: Join>(join: J, digits: &mut Vec<u64>, other: &[u64])
+    requires { specs.AreDigits digits.old × specs.AreDigits other.now }
+    ensures { specs.Writes digits.new (J-Join.join (specs.value digits.old) (specs.value other.now)) }
+{
+    lengthen(digits, other.len());
+    join_within(join, digits, other);
+    trim(digits);
+}
+
+fn join_within<J: Join>(join: J, digits: &mut [u64], other: &[u64])
+    requires { specs.AreDigits digits.old × specs.AreDigits other.now × length other.now ≤ length digits.old }
+    ensures keeps { specs.Keeps digits.old digits.new }
+    ensures { specs.value digits.new ≡ J-Join.join (specs.value digits.old) (specs.value other.now) }
+{
+    let mut i = 0;
+    while i < other.len() {
+        digits[i] = join.digit(digits[i], other[i]);
+        i += 1;
+    }
+    let mut j = i;
+    while j < digits.len() {
+        digits[j] = join.digit(digits[j], 0);
+        j += 1;
+    }
+}

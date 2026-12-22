@@ -1,0 +1,369 @@
+-- Copyright 2026 The num-bigint-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Karatsuba's way: three products of halves in place of four.
+from RattleGenerated.Prelude use ThisTarget
+mod Karatsuba {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+use Rattle.digits.crate.needs {𝓁} as needs
+from Rattle.digits.crate.proofs.Products {𝓁} use no_carry
+from Rattle.digits.specs use AreDigits, AreZeros, Keeps, middle, value, weight
+from Rattle.digits.specs.Lemmas.Values use
+    all_zeros, digits_append, digits_drop, digits_take, value-append, value_cut, value_fits, weight-add, weight_pos,
+    zeros_replicate
+from native.Decide use dec_lt
+from native.List use
+    drop, get_or-eq_default, get_or-take, length-take, drop_left, get_or-drop, length, length-append, length-drop,
+    length-take_of_le, take, take_left
+from native.Nat use mul-le-mul_left, mul-lt-mul_of_pos_right
+from std.Bool use Bool, beq, cond, false, false≢true, true
+from std.List use List, ◌++◌
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Numbers
+
+-- What goes in the middle of a product of two numbers in halves, from how far the halves of each are apart.
+-- `same` says whether both differences have the same sign.
+abbrev pub IsMiddle : (x_low x_high y_low y_high x_apart y_apart : ℕ) (same : Bool) → Type 0
+IsMiddle x_low x_high y_low y_high x_apart y_apart same =
+    (same ≡ true → x_apart * y_apart ≤ x_low * y_low + x_high * y_high)
+    × (middle same (x_low * y_low) (x_high * y_high) (x_apart * y_apart) ≡ x_low * y_high + x_high * y_low)
+
+pub three_products : (x_low x_high y_low y_high x_apart y_apart : ℕ) (x_less y_less : Bool)
+    → cond x_less (x_apart + x_low ≡ x_high) (x_apart + x_high ≡ x_low)
+    → cond y_less (y_apart + y_low ≡ y_high) (y_apart + y_high ≡ y_low)
+    → IsMiddle x_low x_high y_low y_high x_apart y_apart (beq x_less y_less)
+three_products xl xh yl yh xa ya false false x_is y_is =
+    subst (λ xl. IsMiddle xl xh yl yh xa ya true) x_is
+      (subst (λ yl. IsMiddle (xa + xh) xh yl yh xa ya true) y_is ((λ _. omega only), omega only))
+three_products xl xh yl yh xa ya true true x_is y_is =
+    subst (λ xh. IsMiddle xl xh yl yh xa ya true) x_is
+      (subst (λ yh. IsMiddle xl (xa + xl) yl yh xa ya true) y_is ((λ _. omega only), omega only))
+three_products xl xh yl yh xa ya false true x_is y_is =
+    subst (λ xl. IsMiddle xl xh yl yh xa ya false) x_is
+      (subst (λ yh. IsMiddle (xa + xh) xh yl yh xa ya false) y_is ((λ e. absurd (false≢true e)), omega only))
+three_products xl xh yl yh xa ya true false x_is y_is =
+    subst (λ xh. IsMiddle xl xh yl yh xa ya false) x_is
+      (subst (λ yl. IsMiddle xl (xa + xl) yl yh xa ya false) y_is ((λ e. absurd (false≢true e)), omega only))
+
+pub in_halves : (w x_low x_high y_low y_high mid : ℕ) → mid ≡ x_low * y_high + x_high * y_low
+    → x_low * y_low + x_high * y_high * (w * w) + mid * w ≡ (x_low + x_high * w) * (y_low + y_high * w)
+in_halves w xl xh yl yh mid is = omega only (ap (λ m. m * w) is)
+
+pub product_fits : (xs ys : List ℕ) → AreDigits xs → AreDigits ys → value xs * value ys < weight (length xs + length ys)
+product_fits xs ys of_xs of_ys =
+    let x = value_fits xs (length xs) of_xs in
+    let y = value_fits ys (length ys) of_ys in
+    let first : value xs * value ys ≤ value xs * weight (length ys) = mul-le-mul_left (value xs) (omega only (y)) in
+    let second = mul-lt-mul_of_pos_right {k = weight (length ys)} x (weight_pos (length ys)) in
+    omega only (first, second, weight-add (length xs) (length ys))
+
+-- ---- The room for a product is filled from below
+
+zeros_dropped : {xs : List ℕ} (n : ℕ) → AreZeros xs → AreZeros (drop n xs)
+zeros_dropped {xs} n zeros i = get_or-drop n xs i 0 ∙ zeros (n + i)
+
+zeros_taken : {xs : List ℕ} (n : ℕ) → AreZeros xs → AreZeros (take n xs)
+zeros_taken {xs} n zeros i = elim (dec_lt i n) [
+      yes inside ↦ get_or-take n xs i 0 inside ∙ zeros i
+    | no outside ↦ get_or-eq_default (take n xs) 0 {n = i} (omega (length-take n xs))
+    ]
+
+zeros_digits : {xs : List ℕ} → AreZeros xs → AreDigits xs
+zeros_digits zeros i = omega only (zeros i)
+
+-- `low` is written over the first digits.
+low_written : {old low new : List ℕ} (n : ℕ) → AreZeros old → n ≤ length old → Keeps (take n old) low
+    → new ≡ low ++ drop n old
+    → Keeps old new × (length low ≡ n) × (value new ≡ value low) × (take n new ≡ low) × AreZeros (drop n new)
+low_written {old} {low} {new} n zeros inside (fit, same) is =
+    let long : length low ≡ n = same ∙ length-take_of_le n old inside in
+    let none : value (drop n old) ≡ 0 = all_zeros (drop n old) (length (drop n old)) (zeros_dropped n zeros) in
+    ((subst AreDigits (sym is) (digits_append fit (zeros_digits (zeros_dropped n zeros))),
+        ap length is ∙ omega only (length-append low (drop n old), length-drop n old, long, inside)),
+      long,
+      ap value is ∙ value-append low (drop n old) ∙ omega only (ap (λ it. it * weight (length low)) none),
+      ap (take n) is ∙ subst (λ k. take k (low ++ drop n old) ≡ low) long (take_left low (drop n old)),
+      subst AreZeros
+        (sym (ap (drop n) is ∙ subst (λ k. drop k (low ++ drop n old) ≡ drop n old) long (drop_left low (drop n old))))
+        (zeros_dropped n zeros))
+
+-- The same, as a loan of the first digits that comes back.
+low_lent : {old part low back new : List ℕ} (n : ℕ) → AreZeros old → n ≤ length old
+    → part ≡ take n old → Keeps part low → back ≡ low → new ≡ back ++ drop n old
+    → Keeps old new × (length low ≡ n) × (value new ≡ value low) × (take n new ≡ low) × AreZeros (drop n new)
+low_lent {old} {low = low} n zeros inside is_part keeps is_back is =
+    low_written n zeros inside (subst (λ part. Keeps part low) is_part keeps) (is ∙ ap (λ it. it ++ drop n old) is_back)
+
+-- The first digits are written, and then the others.
+both_lent : {old part low back one part' high back' two : List ℕ} (n : ℕ) → AreZeros old → n ≤ length old
+    → part ≡ take n old → Keeps part low → back ≡ low → one ≡ back ++ drop n old
+    → part' ≡ drop n one → Keeps part' high → back' ≡ high → two ≡ take n one ++ back'
+    → Keeps old two × (value two ≡ value low + value high * weight n) × (take n two ≡ low) × (drop n two ≡ high)
+both_lent {old} {low = low} {one = one} {high = high} {two = two} n zeros inside is_part keeps is_back is
+    is_part' keeps' is_back' is' =
+    let (one_keeps, long, _, front, _) = low_lent n zeros inside is_part keeps is_back is in
+    let whole : two ≡ low ++ high = is' ∙ ap (λ it. it ++ _) front ∙ ap (λ it. low ++ it) is_back' in
+    ((subst AreDigits (sym whole) (digits_append keeps.0 keeps'.0),
+        ap length whole
+        ∙ omega only (length-append low high, long, keeps'.1, ap length is_part', length-drop n one, one_keeps.1,
+          inside)),
+      ap value whole ∙ value-append low high ∙ ap (λ k. value low + value high * weight k) long,
+      ap (take n) whole ∙ subst (λ k. take k (low ++ high) ≡ low) long (take_left low high),
+      ap (drop n) whole ∙ subst (λ k. drop k (low ++ high) ≡ high) long (drop_left low high))
+
+-- A product with a factor in two parts.
+parts_of : (xs : List ℕ) (n : ℕ) → n ≤ length xs → {low high : List ℕ} → low ≡ take n xs → high ≡ drop n xs
+    → (value xs ≡ value low + value high * weight n) × (length low ≡ n) × (length high + n ≡ length xs)
+parts_of xs n inside is_low is_high =
+    (value_cut xs n inside
+        ∙ ap (λ it. value it + value (drop n xs) * weight n) (sym is_low)
+        ∙ ap (λ it. value _ + value it * weight n) (sym is_high),
+      ap length is_low ∙ length-take_of_le n xs inside,
+      omega only (ap length is_high, length-drop n xs, inside))
+
+digits_parts : {xs low high : List ℕ} (n : ℕ) → AreDigits xs → low ≡ take n xs → high ≡ drop n xs
+    → AreDigits low × AreDigits high
+digits_parts n fit is_low is_high =
+    (subst AreDigits (sym is_low) (digits_take n fit), subst AreDigits (sym is_high) (digits_drop n fit))
+
+-- ---- Goals: one factor is at most half as long as the other
+
+pub multiplying-multiply_long-multiply-requires-clause-are_digits :
+    needs.multiplying-multiply_long-multiply-requires-clause-are_digits-goal
+multiplying-multiply_long-multiply-requires-clause-are_digits known =
+    let cut = known.split_at-x_low.ensures in
+    ((digits_parts known.half.result known.requires.are_digits.0 cut.front cut.rest).0, known.requires.are_digits.1)
+
+pub multiplying-multiply_long-multiply-requires-clause-zeros :
+    needs.multiplying-multiply_long-multiply-requires-clause-zeros-goal
+multiplying-multiply_long-multiply-requires-clause-zeros known =
+    subst AreZeros (sym known.index.ensures.value.0) (zeros_taken _ known.requires.zeros)
+
+pub multiplying-multiply_long-multiply-then-len-half-requires-clause-are_digits :
+    needs.multiplying-multiply_long-multiply-then-len-half-requires-clause-are_digits-goal
+multiplying-multiply_long-multiply-then-len-half-requires-clause-are_digits known =
+    let cut = known.split_at-x_low.ensures in
+    ((digits_parts known.half.result known.requires.are_digits.0 cut.front cut.rest).1, known.requires.are_digits.1)
+
+pub multiplying-multiply_long-multiply-then-len-half-requires-clause-zeros :
+    needs.multiplying-multiply_long-multiply-then-len-half-requires-clause-zeros-goal
+multiplying-multiply_long-multiply-then-len-half-requires-clause-zeros known =
+    subst AreZeros (sym known.deref_mut.ensures.before)
+      (subst AreZeros (sym known.vec!from_zero-upper.ensures.elements) (zeros_replicate _))
+
+-- What the product with the lower part leaves.
+pub multiplying-multiply_long-add_at-requires-clause-are_digits :
+    needs.multiplying-multiply_long-add_at-requires-clause-are_digits-goal
+multiplying-multiply_long-add_at-requires-clause-are_digits known =
+    let inside : known.half.result + known.len-then-len-half.result ≤ length known.args.out.old =
+      omega only (known.half.is, known.len-2.ensures.value, known.len-then-len-half.ensures.value,
+          known.requires.room.0) in
+    let filled = low_lent (known.half.result + known.len-then-len-half.result) known.requires.zeros inside
+      known.index.ensures.value.0 known.multiply.ensures.keeps known.end-value known.index.ensures.value.1 in
+    (filled.0.0,
+      subst AreDigits (known.deref_mut.ensures.after ∙ sym known.deref.ensures.value)
+        known.multiply-then-len-half.ensures.keeps.0)
+
+pub multiplying-multiply_long-returns-then-len-half-clause-unnamed-2 :
+    needs.multiplying-multiply_long-returns-then-len-half-clause-unnamed-2-goal
+multiplying-multiply_long-returns-then-len-half-clause-unnamed-2 known =
+    let x = known.args.x.now in
+    let y = value known.args.y.now in
+    let out = known.args.out.old in
+    let half = known.half.result in
+    let cut = known.split_at-x_low.ensures in
+    let shorter : half ≤ length x = omega only (known.half.is, known.len-2.ensures.value) in
+    let parts = parts_of x half shorter cut.front cut.rest in
+    let inside : half + known.len-then-len-half.result ≤ length out =
+      omega only (shorter, known.len-then-len-half.ensures.value, known.requires.room.0) in
+    let filled = low_lent (half + known.len-then-len-half.result) known.requires.zeros inside
+      known.index.ensures.value.0 known.multiply.ensures.keeps known.end-value known.index.ensures.value.1 in
+    let upper : value known.deref.result.now ≡ value known.split_at-x_low.result.1.now * y =
+      ap value (known.deref.ensures.value ∙ sym known.deref_mut.ensures.after)
+      ∙ known.multiply-then-len-half.ensures.unnamed-2 in
+    let total : value known.borrow-index.new + value known.deref.result.now * weight half ≡ value x * y =
+      omega only (filled.2, known.multiply.ensures.unnamed-2, ap (λ it. it * weight half) upper,
+          ap (λ it. it * y) parts.0) in
+    let room : value x * y < weight (length known.borrow-index.new) =
+      subst (λ n. value x * y < weight n) (sym known.requires.room.0 ∙ sym filled.0.1)
+        (product_fits x known.args.y.now known.requires.are_digits.0 known.requires.are_digits.1) in
+    ap value known.end-out
+    ∙ no_carry known.add_at.result (known.add_at.ensures.unnamed-2 ∙ total) room
+
+-- ---- Goals: both factors are cut
+
+pub multiplying-multiply_long-multiply-2-requires-clause-are_digits :
+    needs.multiplying-multiply_long-multiply-2-requires-clause-are_digits-goal
+multiplying-multiply_long-multiply-2-requires-clause-are_digits known =
+    let cut = known.split_at-x_low.ensures in
+    let cut' = known.split_at-y_low.ensures in
+    ((digits_parts known.half.result known.requires.are_digits.0 cut.front cut.rest).0,
+      (digits_parts known.half.result known.requires.are_digits.1 cut'.front cut'.rest).0)
+
+pub multiplying-multiply_long-multiply-2-requires-clause-zeros :
+    needs.multiplying-multiply_long-multiply-2-requires-clause-zeros-goal
+multiplying-multiply_long-multiply-2-requires-clause-zeros known =
+    subst AreZeros (sym known.index-2.ensures.value.0) (zeros_taken _ known.requires.zeros)
+
+pub multiplying-multiply_long-multiply-3-requires-clause-are_digits :
+    needs.multiplying-multiply_long-multiply-3-requires-clause-are_digits-goal
+multiplying-multiply_long-multiply-3-requires-clause-are_digits known =
+    let cut = known.split_at-x_low.ensures in
+    let cut' = known.split_at-y_low.ensures in
+    ((digits_parts known.half.result known.requires.are_digits.0 cut.front cut.rest).1,
+      (digits_parts known.half.result known.requires.are_digits.1 cut'.front cut'.rest).1)
+
+pub multiplying-multiply_long-multiply-3-requires-clause-zeros :
+    needs.multiplying-multiply_long-multiply-3-requires-clause-zeros-goal
+multiplying-multiply_long-multiply-3-requires-clause-zeros known =
+    let twice : 2 * known.half.result ≤ length known.args.out.old =
+      omega only (known.half.is, known.len-2.ensures.value, known.len-3.ensures.value, known.len-4.ensures.value,
+        known.if-len-half.is, known.requires.room.0) in
+    let filled = low_lent (2 * known.half.result) known.requires.zeros twice known.index-2.ensures.value.0
+      known.multiply-2.ensures.keeps known.end-value known.index-2.ensures.value.1 in
+    subst AreZeros (sym known.index-3.ensures.value.0) filled.4
+
+pub multiplying-multiply_long-apart-x_apart-requires : needs.multiplying-multiply_long-apart-x_apart-requires-goal
+multiplying-multiply_long-apart-x_apart-requires known =
+    let cut = known.split_at-x_low.ensures in
+    let (of_low, of_high) = digits_parts known.half.result known.requires.are_digits.0 cut.front cut.rest in
+    (of_low, of_high,
+      omega only (ap length cut.front, length-take known.half.result known.args.x.now, ap length cut.rest,
+        length-drop known.half.result known.args.x.now, known.half.is, known.len-2.ensures.value,
+            known.len-3.ensures.value))
+
+pub multiplying-multiply_long-apart-y_apart-requires : needs.multiplying-multiply_long-apart-y_apart-requires-goal
+multiplying-multiply_long-apart-y_apart-requires known =
+    let cut = known.split_at-y_low.ensures in
+    let (of_low, of_high) = digits_parts known.half.result known.requires.are_digits.1 cut.front cut.rest in
+    (of_low, of_high,
+      omega only (ap length cut.front, length-take known.half.result known.args.y.now, ap length cut.rest,
+        length-drop known.half.result known.args.y.now, known.half.is, known.len-2.ensures.value,
+            known.len-3.ensures.value,
+        known.len-4.ensures.value, known.if-len-half.is, known.requires.order))
+
+pub multiplying-multiply_long-multiply-4-requires-clause-zeros :
+    needs.multiplying-multiply_long-multiply-4-requires-clause-zeros-goal
+multiplying-multiply_long-multiply-4-requires-clause-zeros known =
+    subst AreZeros (sym known.deref_mut-2.ensures.before)
+      (subst AreZeros (sym known.vec!from_zero-cross.ensures.elements) (zeros_replicate _))
+
+-- What `add_middle` asks for, and what it then gives.
+mod _ {x y x_low x_high y_low y_high out cross x_apart y_apart : List ℕ} {x_less y_less : Bool} (half : ℕ)
+    (of_x : AreDigits x) (of_y : AreDigits y)
+    (x_parts : value x ≡ value x_low + value x_high * weight half)
+    (y_parts : value y ≡ value y_low + value y_high * weight half)
+    (long : length out ≡ length x + length y)
+    (out_is : value out ≡ value (take (2 * half) out) + value (drop (2 * half) out) * weight (2 * half))
+    (low_is : value (take (2 * half) out) ≡ value x_low * value y_low)
+    (high_is : value (drop (2 * half) out) ≡ value x_high * value y_high)
+    (cross_is : value cross ≡ value x_apart * value y_apart)
+    (x_is : cond x_less (value x_apart + value x_low ≡ value x_high) (value x_apart + value x_high ≡ value x_low))
+    (y_is : cond y_less (value y_apart + value y_low ≡ value y_high) (value y_apart + value y_high ≡ value y_low)) where
+  three : IsMiddle (value x_low) (value x_high) (value y_low) (value y_high) (value x_apart) (value y_apart)
+      (beq x_less y_less)
+  three = three_products (value x_low) (value x_high) (value y_low) (value y_high) (value x_apart) (value y_apart)
+      x_less y_less x_is y_is
+
+  cross_enough : beq x_less y_less ≡ true
+      → value cross ≤ value (take (2 * half) out) + value (drop (2 * half) out)
+  cross_enough same = omega only (three.0 same, cross_is, low_is, high_is)
+
+  whole : value out
+        + middle (beq x_less y_less) (value (take (2 * half) out)) (value (drop (2 * half) out)) (value cross)
+          * weight half
+      ≡ value x * value y
+  whole =
+      let w = weight half in
+      let twice : weight (2 * half) ≡ w * w = ap weight (omega only) ∙ weight-add half half in
+      let same = ap (λ it. middle (beq x_less y_less) it (value (drop (2 * half) out)) (value cross)) low_is
+        ∙ ap (λ it. middle (beq x_less y_less) (value x_low * value y_low) it (value cross)) high_is
+        ∙ ap (λ it. middle (beq x_less y_less) (value x_low * value y_low) (value x_high * value y_high) it) cross_is in
+      ap (λ m. value out + m * w) same
+      ∙ ap (λ o. o + middle (beq x_less y_less) (value x_low * value y_low) (value x_high * value y_high)
+              (value x_apart * value y_apart) * w)
+          (out_is ∙ ap (λ it. it + value (drop (2 * half) out) * weight (2 * half)) low_is
+            ∙ ap (λ it. value x_low * value y_low + it * weight (2 * half)) high_is
+            ∙ ap (λ it. value x_low * value y_low + value x_high * value y_high * it) twice)
+      ∙ in_halves w (value x_low) (value x_high) (value y_low) (value y_high) _ three.1
+      ∙ ap (λ it. it * (value y_low + value y_high * w)) (sym x_parts)
+      ∙ ap (λ it. value x * it) (sym y_parts)
+
+  whole_fits : value out
+        + middle (beq x_less y_less) (value (take (2 * half) out)) (value (drop (2 * half) out)) (value cross)
+          * weight half
+      < weight (length out)
+  whole_fits = subst (λ n. n < weight (length out)) (sym whole)
+      (subst (λ n. value x * value y < weight n) (sym long) (product_fits x y of_x of_y))
+
+pub multiplying-multiply_long-add_middle-requires-clause-are_digits :
+    needs.multiplying-multiply_long-add_middle-requires-clause-are_digits-goal
+multiplying-multiply_long-add_middle-requires-clause-are_digits known =
+    let twice : 2 * known.half.result ≤ length known.args.out.old =
+      omega only (known.half.is, known.len-2.ensures.value, known.len-3.ensures.value, known.len-4.ensures.value,
+        known.if-len-half.is, known.requires.room.0) in
+    let both = both_lent (2 * known.half.result) known.requires.zeros twice
+      known.index-2.ensures.value.0 known.multiply-2.ensures.keeps known.end-value known.index-2.ensures.value.1
+      known.index-3.ensures.value.0 known.multiply-3.ensures.keeps known.end-value-2 known.index-3.ensures.value.1 in
+    (both.0.0,
+      subst AreDigits (known.deref_mut-2.ensures.after ∙ sym known.deref-4.ensures.value)
+        known.multiply-4.ensures.keeps.0)
+
+-- What is in `out` before the middle goes in, and that there is room for it.
+halves : (known : needs.multiplying-multiply_long-known-29)
+    → let out = known.borrow-index-3.new in
+      let k = 2 * known.half.result in
+      let cross = value known.deref-4.result.now in
+      let same = beq known.apart-x_apart.result.1 known.apart-y_apart.result.1 in
+      let all = value out + middle same (value (take k out)) (value (drop k out)) cross * weight known.half.result in
+      (same ≡ true → cross ≤ value (take k out) + value (drop k out))
+        × (all ≡ value known.args.x.now * value known.args.y.now)
+        × (all < weight (length out))
+halves known =
+    let half = known.half.result in
+    let out = known.borrow-index-3.new in
+    let cut = known.split_at-x_low.ensures in
+    let cut' = known.split_at-y_low.ensures in
+    let shorter : half ≤ length known.args.x.now = omega only (known.half.is, known.len-2.ensures.value) in
+    let inside : half ≤ length known.args.y.now = omega only (known.if-len-half.is, known.len-4.ensures.value) in
+    let twice : 2 * half ≤ length known.args.out.old =
+      omega only (known.half.is, known.len-2.ensures.value, known.len-3.ensures.value, known.len-4.ensures.value,
+        known.if-len-half.is, known.requires.room.0) in
+    let (keeps, is, low, high) = both_lent (2 * half) known.requires.zeros twice
+      known.index-2.ensures.value.0 known.multiply-2.ensures.keeps known.end-value known.index-2.ensures.value.1
+      known.index-3.ensures.value.0 known.multiply-3.ensures.keeps known.end-value-2 known.index-3.ensures.value.1 in
+    let cross : value known.deref-4.result.now
+        ≡ value known.apart-x_apart.result.0 * value known.apart-y_apart.result.0 =
+      ap value (known.deref-4.ensures.value ∙ sym known.deref_mut-2.ensures.after)
+      ∙ known.multiply-4.ensures.unnamed-2
+      ∙ ap (λ xs. value xs * value known.deref-3.result.now) known.deref-2.ensures.value
+      ∙ ap (λ ys. value known.apart-x_apart.result.0 * value ys) known.deref-3.ensures.value in
+    let parts = parts_of known.args.x.now half shorter cut.front cut.rest in
+    let parts' = parts_of known.args.y.now half inside cut'.front cut'.rest in
+    let long = keeps.1 ∙ known.requires.room.0 in
+    let whole_is = is ∙ ap (λ xs. value xs + value known.borrow-2.new * weight (2 * half)) (sym low)
+      ∙ ap (λ xs. value (take (2 * half) out) + value xs * weight (2 * half)) (sym high) in
+    let low_is = ap value low ∙ known.multiply-2.ensures.unnamed-2 in
+    let high_is = ap value high ∙ known.multiply-3.ensures.unnamed-2 in
+    let x_is = known.apart-x_apart.ensures.unnamed-2 in
+    let y_is = known.apart-y_apart.ensures.unnamed-2 in
+    let of_x = known.requires.are_digits.0 in
+    let of_y = known.requires.are_digits.1 in
+    (cross_enough half of_x of_y parts.0 parts'.0 long whole_is low_is high_is cross x_is y_is,
+      whole half of_x of_y parts.0 parts'.0 long whole_is low_is high_is cross x_is y_is,
+      whole_fits half of_x of_y parts.0 parts'.0 long whole_is low_is high_is cross x_is y_is)
+
+pub multiplying-multiply_long-add_middle-requires-clause-enough :
+    needs.multiplying-multiply_long-add_middle-requires-clause-enough-goal
+multiplying-multiply_long-add_middle-requires-clause-enough known = (halves known).0
+
+pub multiplying-multiply_long-add_middle-requires-clause-fits :
+    needs.multiplying-multiply_long-add_middle-requires-clause-fits-goal
+multiplying-multiply_long-add_middle-requires-clause-fits known = (halves known).2
+
+pub multiplying-multiply_long-returns-clause-unnamed-2 : needs.multiplying-multiply_long-returns-clause-unnamed-2-goal
+multiplying-multiply_long-returns-clause-unnamed-2 known =
+    ap value known.end-out ∙ known.add_middle.ensures.unnamed-2
+    ∙ (halves known.at-add_middle-requires-clause-are_digits).1

@@ -1,0 +1,221 @@
+-- Copyright 2026 The num-bigint-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Products: the halves of Karatsuba's way are put together.
+from RattleGenerated.Prelude use ThisTarget
+mod Products {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.digits.crate.needs {𝓁} as needs
+from Rattle.digits.crate.proofs.Quotients {𝓁} use appended, copied, with_zero
+from Rattle.digits.crate.proofs.Rows {𝓁} use written_below
+from Rattle.digits.specs use AreDigits, AreZeros, Writes, middle, value, value_below, weight
+from Rattle.digits.specs.Lemmas.Values use
+    digits_drop, digits_take, found, keeps_set, value_below-suc, value_below-zero, value_fits, weight-add, weight-suc,
+    weight-zero, weight_mono, weight_pos, zeros_replicate, trimmed_fits
+from native.List use get_or, get_or-set-ne, length, length-set, set, take
+from native.Nat use lt_of_mul-lt-mul_right
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub multiplying-with_zero-returns : needs.multiplying-with_zero-returns-goal
+multiplying-with_zero-returns known =
+    let same = appended known.with_capacity-copy.ensures.value known.extend_from_slice.ensures.value in
+    with_zero known.requires.0 (known.push.ensures.value ∙ ap (λ it. it ++ [ 0 ]) same)
+
+-- ---- The difference of two halves
+
+pub multiplying-negate-loop-i-init : needs.multiplying-negate-loop-i-init-goal
+multiplying-negate-loop-i-init known =
+    let old = known.args.digits.old in
+    ((known.requires.0, refl), omega only, (λ _ _. refl), omega only (value_below-zero old))
+
+-- One digit of a difference from 0.
+negate_step : (now old : List ℕ) (i d left : ℕ) (borrow under : Bool)
+    → i < length now
+    → get_or old i 0 ≡ d
+    → left + d + cond borrow 1 0 ≡ 0 + cond under (2 ^ 64) 0
+    → value_below now i + value_below old i ≡ cond borrow (weight i) 0
+    → value_below (set now i left) (i + 1) + value_below old (i + 1) ≡ cond under (weight (i + 1)) 0
+negate_step now old i d left borrow under inside is less so_far =
+    let more : value_below old (i + 1) ≡ value_below old i + d * weight i =
+      value_below-suc old i ∙ ap (λ it. value_below old i + it * weight i) is in
+    rw (written_below now i left inside, more) (go borrow under (ap (λ it. it * weight i) less) so_far)
+  where
+    go : (borrow under : Bool)
+        → (left + d + cond borrow 1 0) * weight i ≡ (0 + cond under (2 ^ 64) 0) * weight i
+        → value_below now i + value_below old i ≡ cond borrow (weight i) 0
+        → value_below now i + left * weight i + (value_below old i + d * weight i) ≡ cond under (weight (i + 1)) 0
+    go false false = λ a b. omega only (a, b)
+    go true false = λ a b. omega only (a, b)
+    go false true = λ a b. omega only (a, b, weight-suc i)
+    go true true = λ a b. omega only (a, b, weight-suc i)
+
+pub multiplying-negate-loop-i-preserved : needs.multiplying-negate-loop-i-preserved-goal
+multiplying-negate-loop-i-preserved known =
+    let (keeps, _, same, so_far) = known.loop-i.invariant in
+    let now = known.loop-i.digits in
+    let old = known.args.digits.old in
+    let i = known.loop-i.i in
+    let less = known.borrowing_sub-left in
+    let (inside, is) = found now known.element-digits.is in
+    let next = known.i.is in
+    rw next
+      (keeps_set keeps less.range-field-0, omega only (inside, length-set now i less.result.0),
+        (λ j above.
+          get_or-set-ne now i j less.result.0 0 (λ e. omega only (e, above)) ∙ same j (omega only (above))),
+        negate_step now old i _ less.result.0 known.loop-i.borrow less.result.1 inside
+          (sym (same i (omega only)) ∙ is) less.ensures.value so_far)
+
+-- ---- Sums and differences that stay in range
+
+pub no_carry : {new total w : ℕ} (carry : Bool) → new + cond carry w 0 ≡ total → total < w → new ≡ total
+no_carry false is _ = omega only (is)
+no_carry true is small = absurd (omega only (is, small))
+
+pub no_borrow : {new taken old w : ℕ} (borrow : Bool) → new + taken ≡ old + cond borrow w 0 → taken ≤ old → new < w
+    → new ≡ old - taken
+no_borrow false is _ _ = omega only (is)
+no_borrow true is enough small = absurd (omega only (is, enough, small))
+
+unmoved : (n : ℕ) → n * weight 0 ≡ n
+unmoved n = ap (λ it. n * it) weight-zero ∙ omega only
+
+-- What `subtract_at` gives on a copy of `a`.
+below_zero : (a b : List ℕ) {d : ℕ} {borrow : Bool} → AreDigits b → length b ≤ length a
+    → borrow ≡ true
+    → d + value b * weight 0 ≡ value a + cond borrow (weight (length a)) 0
+    → (0 < d) × ((e : ℕ) → e + d ≡ weight (length a) → e + value a ≡ value b)
+below_zero a b fit shorter is made =
+    let w = weight (length a) in
+    let here = made ∙ ap (λ c. value a + cond c w 0) is in
+    let small = value_fits b (length b) fit in
+    let room = weight_mono {i = length b} {j = length a} shorter in
+    (omega only (here, unmoved (value b), small, room), λ e back. omega only (here, unmoved (value b), back))
+
+pub multiplying-apart-negate-requires : needs.multiplying-apart-negate-requires-goal
+multiplying-apart-negate-requires known =
+    let a = known.args.a.now in
+    let is = known.deref_mut.ensures.before ∙ copied known.to_vec-digits.ensures.value in
+    let before = known.deref_mut-then-subtract_at.ensures.before ∙ sym known.deref_mut.ensures.after in
+    let made = known.subtract_at.ensures in
+    let less = below_zero a known.args.b.now known.requires.1 known.requires.2 known.if-subtract_at.is
+      (subst (λ xs. value known.deref_mut.result.new + value known.args.b.now * weight 0
+          ≡ value xs + cond known.subtract_at.result (weight (length xs)) 0) is made.unnamed-2) in
+    subst (λ xs. AreDigits xs × (0 < value xs)) (sym before) (made.keeps.0, less.0)
+
+pub multiplying-apart-returns-clause-unnamed-2 : needs.multiplying-apart-returns-clause-unnamed-2-goal
+multiplying-apart-returns-clause-unnamed-2 known =
+    let a = known.args.a.now in
+    let b = known.args.b.now in
+    let is = known.deref_mut.ensures.before ∙ copied known.to_vec-digits.ensures.value in
+    let made = known.subtract_at.ensures in
+    let here = subst (λ xs. value known.deref_mut.result.new + value b * weight 0
+          ≡ value xs + cond known.subtract_at.result (weight (length xs)) 0) is made.unnamed-2 in
+    let Claim = λ (it : List ℕ × Bool). cond it.1 (value it.0 + value a ≡ value b) (value it.0 + value b ≡ value a) in
+    elim known.if-subtract_at.branch [
+      inl way ↦
+        let less = below_zero a b known.requires.1 known.requires.2 way.if-subtract_at.is here in
+        let after = way.deref_mut-then-subtract_at.ensures in
+        let before = after.before ∙ sym known.deref_mut.ensures.after in
+        let long = ap length before ∙ made.keeps.1 ∙ ap length is in
+        subst Claim (sym way.value-is)
+          (ap (λ xs. value xs + value a) (sym after.after)
+            ∙ less.1 _ (ap (λ xs. value way.deref_mut-then-subtract_at.result.new + value xs) (sym before)
+                ∙ way.negate.ensures.unnamed-2 ∙ ap weight long))
+    | inr way ↦
+        subst Claim (sym way.value-is)
+          (ap (λ xs. value xs + value b) (sym known.deref_mut.ensures.after)
+            ∙ omega only (here ∙ ap (λ c. value a + cond c (weight (length a)) 0) way.if-subtract_at.is,
+                unmoved (value b)))
+    ]
+
+-- ---- What goes in the middle
+
+-- Three numbers of as many digits as `low` are less than one of a digit more.
+room_for_three : (low high cross : List ℕ) → AreDigits low → AreDigits high → AreDigits cross
+    → length high ≤ length low → length cross ≤ length low
+    → value low + value high + value cross < weight (length low + 1)
+room_for_three low high cross of_low of_high of_cross high_fits cross_fits =
+    omega only (value_fits low (length low) of_low, value_fits high (length high) of_high,
+      value_fits cross (length cross) of_cross, weight_mono {i = length high} {j = length low} high_fits,
+      weight_mono {i = length cross} {j = length low} cross_fits, weight-suc (length low), weight_pos (length low))
+
+pub multiplying-between-returns : needs.multiplying-between-returns-goal
+multiplying-between-returns known =
+    let low = known.args.low.now in
+    let high = known.args.high.now in
+    let cross = known.args.cross.now in
+    let (of_low, of_high, of_cross) = known.requires.are_digits in
+    let (high_fits, cross_fits, _) = known.requires.lengths in
+    let room = room_for_three low high cross of_low of_high of_cross high_fits cross_fits in
+    let (_, long, start) = known.with_zero-sum.ensures.value in
+    let before = known.deref_mut.ensures.before in
+    let first = known.add_at.ensures in
+    let top : weight (length known.deref_mut.result.old) ≡ weight (length low + 1) = ap weight (ap length before
+        ∙ long) in
+    let sum : value known.borrow-deref_mut.new ≡ value low + value high =
+      ap value (sym known.deref_mut.ensures.after)
+      ∙ no_carry known.add_at.result first.unnamed-2
+          (omega only (unmoved (value high), ap value before, start, top, room))
+      ∙ omega only (unmoved (value high), ap value before, start) in
+    let longer : length known.borrow-deref_mut.new ≡ length low + 1 =
+      ap length (sym known.deref_mut.ensures.after) ∙ first.keeps.1 ∙ ap length before ∙ long in
+    let made : value known.if-takes_away.sum ≡ middle known.args.takes_away (value low) (value high) (value cross) =
+      elim known.if-takes_away.branch [
+        inl way ↦
+          let vec = way.deref_mut-then-takes_away.ensures in
+          let next = way.subtract_at.ensures in
+          let fits = value_fits way.deref_mut-then-takes_away.result.new _ next.keeps.0 in
+          ap value (way.sum-is ∙ sym vec.after)
+          ∙ no_borrow way.subtract_at.result next.unnamed-2
+              (omega only (unmoved (value cross), known.requires.enough way.if-takes_away.is, ap value vec.before, sum))
+              (subst (λ n. value way.deref_mut-then-takes_away.result.new < weight n) next.keeps.1 fits)
+          ∙ omega only (unmoved (value cross), ap value vec.before, sum)
+          ∙ ap (λ c. middle c (value low) (value high) (value cross)) (sym way.if-takes_away.is)
+      | inr way ↦
+          let vec = way.deref_mut-else-takes_away.ensures in
+          let next = way.add_at-else-takes_away.ensures in
+          ap value (way.sum-is ∙ sym vec.after)
+          ∙ no_carry way.add_at-else-takes_away.result next.unnamed-2
+              (omega only (unmoved (value cross), ap value vec.before, sum, room,
+                ap weight (ap length vec.before ∙ longer)))
+          ∙ omega only (unmoved (value cross), ap value vec.before, sum)
+          ∙ ap (λ c. middle c (value low) (value high) (value cross)) (sym way.if-takes_away.is)
+      ] in
+    subst (Writes known.borrow-trim.new) made known.trim.ensures.value
+
+pub multiplying-add_middle-between-middle-requires-clause-are_digits :
+    needs.multiplying-add_middle-between-middle-requires-clause-are_digits-goal
+multiplying-add_middle-between-middle-requires-clause-are_digits known =
+    let (of_out, of_cross) = known.requires.are_digits in
+    (subst AreDigits (sym known.index.ensures.value) (digits_take (2 * known.args.half) of_out),
+      subst AreDigits (sym known.index-2.ensures.value) (digits_drop (2 * known.args.half) of_out), of_cross)
+
+pub multiplying-add_middle-add_at-requires-clause-room :
+    needs.multiplying-add_middle-add_at-requires-clause-room-goal
+multiplying-add_middle-add_at-requires-clause-room known =
+    let out = known.args.out.old in
+    let half = known.args.half in
+    let (_, trimmed, is) = known.between-middle.ensures.value in
+    let parts : weight half * weight (length out - half) ≡ weight (length out) =
+      sym (weight-add half (length out - half)) ∙ ap weight (omega only (known.requires.lengths.0)) in
+    let before = ap value known.index.ensures.value in
+    let before-2 = ap value known.index-2.ensures.value in
+    let same = is
+      ∙ ap (λ low. middle known.args.takes_away low (value known.index-2.result.now)
+          (value known.args.cross.now)) before
+      ∙ ap (λ high. middle known.args.takes_away (value (take (2 * half) out)) high
+          (value known.args.cross.now)) before-2 in
+    let small : value known.between-middle.result * weight half < weight (length out - half) * weight half =
+      omega only (ap (λ it. it * weight half) same, known.requires.fits, parts) in
+    let fits = trimmed_fits known.between-middle.result (length out - half) trimmed
+        (lt_of_mul-lt-mul_right (weight half) small) in
+    omega only (fits, ap length known.deref.ensures.value, known.requires.lengths.0)
+
+pub multiplying-product-multiply-requires-clause-zeros : needs.multiplying-product-multiply-requires-clause-zeros-goal
+multiplying-product-multiply-requires-clause-zeros known =
+    subst AreZeros (sym known.deref_mut.ensures.before)
+      (subst AreZeros (sym known.vec!from_zero-out.ensures.elements) (zeros_replicate _))

@@ -1,0 +1,137 @@
+// Copyright 2026 The rsa-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Numbers of any size, as the keys and signatures need them. The work on digits is in the package `digits`.
+
+use std::cmp::Ordering;
+use std::marker::Model;
+
+ghost { from native.Bool use eqb, ltb };
+
+/// A natural number, as digits of 64 bits, the lowest first, with no zeros at the top.
+#[derive(Clone, Drop)]
+pub struct BoxedUint {
+    pub(crate) digits: Vec<u64>,
+    ghost written: { specs.AreDigits digits × specs.IsTrimmed digits },
+}
+
+impl Model for BoxedUint {
+    ghost Value = { ℕ };
+    ghost BoxedUint = { λ digits. specs.value digits };
+}
+
+impl BoxedUint {
+    /// The number that the digits write.
+    pub(crate) fn of_digits(digits: Vec<u64>) -> BoxedUint
+        requires { specs.AreDigits digits × specs.IsTrimmed digits }
+        ensures { result ≡ specs.value digits }
+    {
+        BoxedUint { digits }
+    }
+
+    /// The number that the bytes write, the highest first. The Rust crate has `from_be_slice_vartime`.
+    pub fn from_be_slice_vartime(bytes: &[u8]) -> BoxedUint
+        ensures { result ≡ specs.os2ip bytes.now }
+    {
+        let mut turned = bytes.to_vec();
+        turned.reverse();
+        BoxedUint { digits: digits::of_bytes(&turned) }
+    }
+
+    pub fn from_u64(n: u64) -> BoxedUint
+        ensures { result ≡ n }
+    {
+        let mut digits = vec![n];
+        digits::trim(&mut digits);
+        BoxedUint { digits }
+    }
+
+    pub fn is_zero(&self) -> bool
+        ensures { result ≡ eqb self.now 0 }
+    {
+        self.digits.is_empty()
+    }
+
+    pub fn is_odd(&self) -> bool
+        ensures { result ≡ eqb (self.now % 2) 1 }
+    {
+        !self.digits.is_empty() && self.digits[0] % 2 == 1
+    }
+
+    /// How many bits it takes to write the number. 0 takes none.
+    pub fn bits(&self) -> u64
+        ensures { specs.IsWidth result self.now }
+    {
+        digits::width(&self.digits)
+    }
+
+    pub(crate) fn less_than(&self, other: &BoxedUint) -> bool
+        ensures { result ≡ ltb self.now other.now }
+    {
+        digits::compare(&self.digits, &other.digits) == Ordering::Less
+    }
+
+    pub(crate) fn equals(&self, other: &BoxedUint) -> bool
+        ensures { result ≡ eqb self.now other.now }
+    {
+        digits::compare(&self.digits, &other.digits) == Ordering::Equal
+    }
+
+    pub(crate) fn times(&self, other: &BoxedUint) -> BoxedUint
+        ensures { result ≡ self.now * other.now }
+    {
+        BoxedUint { digits: digits::product(&self.digits, &other.digits) }
+    }
+
+    /// `self % divisor`, for a divisor that isn't 0.
+    pub(crate) fn rem(&self, divisor: &BoxedUint) -> BoxedUint
+        requires { 0 < divisor.now }
+        ensures { result ≡ self.now % divisor.now }
+    {
+        let (_, rest) = digits::div_rem(&self.digits, &divisor.digits);
+        BoxedUint { digits: rest }
+    }
+
+    /// `self - 1`, for a number that isn't 0.
+    pub(crate) fn less_one(&self) -> BoxedUint
+        requires { 0 < self.now }
+        ensures { result ≡ self.now - 1 }
+    {
+        let mut digits = self.digits.clone();
+        digits::subtract_from(&mut digits, &[1]);
+        BoxedUint { digits }
+    }
+
+    /// `self ^ exponent % modulus`, for an odd modulus.
+    pub(crate) fn pow_mod(&self, exponent: &BoxedUint, modulus: &BoxedUint) -> BoxedUint
+        requires { modulus.now % 2 ≡ 1 }
+        ensures { result ≡ specs.rsa self.now exponent.now modulus.now }
+    {
+        BoxedUint { digits: digits::power_mod_odd(&self.digits, &exponent.digits, &modulus.digits) }
+    }
+
+    /// I2OSP: the `len` bytes of the number, the highest first, or `None` if it doesn't fit.
+    pub(crate) fn to_octets(&self, len: usize) -> Option<Vec<u8>>
+        ensures { result ≡ cond (ltb self.now (256 ^ len)) (Some (specs.i2osp self.now len)) None }
+    {
+        let mut bytes = digits::to_bytes(&self.digits);
+        if bytes.len() > len {
+            return None;
+        }
+        bytes.resize(len, 0);
+        bytes.reverse();
+        Some(bytes)
+    }
+}
+
+/// I2OSP of a number in digits: its `len` lowest bytes, the highest first. The bytes of every digit are written, zeros
+/// too, so that the time doesn't depend on the value.
+pub(crate) fn octets_of_words(words: &[u64], len: usize) -> Vec<u8>
+    requires { specs.AreDigits words.now × (len ≤ 8 * length words.now) }
+    ensures { result ≡ specs.i2osp (specs.value words.now) len }
+{
+    let mut bytes = digits::constant::to_bytes_whole(words);
+    bytes.truncate(len);
+    bytes.reverse();
+    bytes
+}

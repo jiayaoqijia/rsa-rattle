@@ -1,0 +1,9 @@
+-- Copyright 2026 The num-bigint-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What the proofs of other crates may use: the value of digits that are put together, cut or changed.
+pub mod Moduli
+pub mod Ones
+pub mod Places
+pub mod Texts
+pub mod Values

@@ -1,0 +1,74 @@
+-- Copyright 2026 The num-bigint-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Rests, and how to cancel a power of two under an odd modulus.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌∣◌, ◌≤◌
+from Rattle.digits.specs.Lemmas.Values use rest_of
+from native.Gcd use Coprime, dvd_of_Coprime
+from native.Nat use
+    add-mul-mod_self_right, div-add-mod', dvd_iff_mod-eq-zero, le_of_dvd, mul-mod_left, pow-suc, pow-zero, zero-mod
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Multiples of the modulus don't change the rest.
+pub same_rest : {a b m : ℕ} (x y : ℕ) → a + x * m ≡ b + y * m → a % m ≡ b % m
+same_rest {a} {b} {m} x y same =
+    sym (add-mul-mod_self_right a x m) ∙ ap (λ it. it % m) same ∙ add-mul-mod_self_right b y m
+
+-- What is below `w` and a multiple of it is 0.
+pub low_zero : {r w : ℕ} (a b : ℕ) → r < w → r + a * w ≡ b * w → r ≡ 0
+low_zero {r} {w} a b small same =
+    sym (rest_of a r small) ∙ ap (λ it. it % w) same ∙ mul-mod_left b w
+
+odd_and_two : {m : ℕ} → m % 2 ≡ 1 → Coprime 2 m
+odd_and_two {m} odd k two divides =
+    let small : k ≤ 2 = le_of_dvd {n = 2} (omega only) two in
+    go k small two divides
+  where
+    go : (k : ℕ) → k ≤ 2 → k ∣ 2 → k ∣ m → k ≡ 1
+    go zero _ two _ = absurd (omega only ((dvd_iff_mod-eq-zero 0).0 two))
+    go (suc zero) _ _ _ = refl
+    go (suc (suc zero)) _ _ divides = absurd (omega only ((dvd_iff_mod-eq-zero 2).0 divides, odd))
+    go (suc (suc (suc k))) small _ _ = absurd (omega only (small))
+
+pub odd_divides : {m : ℕ} (j e : ℕ) → m % 2 ≡ 1 → m ∣ 2 ^ j * e → m ∣ e
+odd_divides {m} zero e odd divides = subst (λ it. m ∣ it) (ap (λ it. it * e) (pow-zero 2) ∙ omega only) divides
+odd_divides {m} (suc j) e odd divides =
+    odd_divides j e odd (dvd_of_Coprime 2 m (2 ^ j * e) (odd_and_two odd)
+      (subst (λ it. m ∣ it) (ap (λ it. it * e) (pow-suc 2 j) ∙ omega only) divides))
+
+-- An odd modulus has no factor 2, so a power of two on both sides cancels.
+pub cancel : {m : ℕ} (j a b : ℕ) → m % 2 ≡ 1 → a * 2 ^ j % m ≡ b * 2 ^ j % m → a % m ≡ b % m
+cancel {m} j a b odd same =
+    let cases : (a ≤ b) ⊎ (b ≤ a) = omega only in
+    elim cases [
+      inl less ↦ go a b less same
+    | inr less ↦ sym (go b a less (sym same))
+    ]
+  where
+    go : (x y : ℕ) → x ≤ y → x * 2 ^ j % m ≡ y * 2 ^ j % m → x % m ≡ y % m
+    go x y less same =
+        let p = 2 ^ j in
+        let apart : p * (y - x) % m ≡ 0 % m =
+          same_rest (x * p / m) (y * p / m)
+            (omega only (same, div-add-mod' (x * p) m, div-add-mod' (y * p) m,
+              ap (λ it. it * p) {x = x + (y - x)} {y = y} (omega only (less)))) in
+        let divides : m ∣ y - x =
+          odd_divides j (y - x) odd ((dvd_iff_mod-eq-zero m).1 (apart ∙ zero-mod m)) in
+        same_rest ((y - x) / m) 0
+          (omega only (less, div-add-mod' (y - x) m, (dvd_iff_mod-eq-zero m).0 divides))
+
+-- ---- One step of Montgomery's division
+
+-- The digit `d` that stands lowest, and what is added to it, end in a 0.
+pub ends_in_zero : {m low rest inverse d w : ℕ} → 0 < w → m ≡ low + rest * w → (low * inverse + 1) % w ≡ 0
+    → (d + d * inverse % w * m) % w ≡ 0
+ends_in_zero {m} {low} {rest} {inverse} {d} {w} more is whole =
+    let f = d * inverse / w in
+    let k = (low * inverse + 1) / w in
+    same_rest {a = d + d * inverse % w * m} {b = 0} (f * m) (d * k + d * inverse * rest)
+        (omega only (ap (λ it. it * m) (div-add-mod' (d * inverse) w),
+          ap (λ it. d * inverse * it) is,
+          ap (λ it. d * it) (div-add-mod' (low * inverse + 1) w), ap (λ it. d * it) whole))
+    ∙ zero-mod w

@@ -1,0 +1,47 @@
+-- Copyright 2026 The rsa-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- How many bits and bytes a number takes.
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.digits.specs use IsWidth
+from Rattle.digits.specs.Lemmas.Places use pow_groups
+from Rattle.rsa.specs use octets
+from native.Bits use two-pow-le-two-pow
+from native.Nat use pow-le-pow_right
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- A number has one width.
+pub width_unique : {a b n : ℕ} → IsWidth a n → IsWidth b n → a ≡ b
+width_unique {a} {b} {n} (a_above, a_below) (b_above, b_below) =
+    let cases : (a < b) ⊎ ((a ≡ b) ⊎ (b < a)) = omega only in
+    elim cases [
+      inl lt ↦ absurd (omega only (a_above, b_below (omega only (lt)), two-pow-le-two-pow a (b - 1) (omega only (lt))))
+    | inr (inl same) ↦ same
+    | inr (inr gt) ↦ absurd (omega only (b_above, a_below (omega only (gt)), two-pow-le-two-pow b (a - 1) (omega only (gt))))
+    ]
+
+-- A width of at most `b` bits is a number below 2 ^ b, and the other way round.
+pub width_fits : {w x : ℕ} → IsWidth w x → (b : ℕ) → w ≤ b → x < 2 ^ b
+width_fits {w} (above, _) b le = omega only (above, two-pow-le-two-pow w b le)
+
+pub width_of_fit : {w x : ℕ} → IsWidth w x → (b : ℕ) → x < 2 ^ b → w ≤ b
+width_of_fit {w} (_, below) b fits =
+    let cases : (w ≤ b) ⊎ (b < w) = omega only in
+    elim cases [
+      inl le ↦ le
+    | inr gt ↦ absurd (omega only (fits, below (omega only (gt)), two-pow-le-two-pow b (w - 1) (omega only (gt))))
+    ]
+
+-- 2 ^ (8 * k) is 256 ^ k.
+pub bytes_bits : (k : ℕ) → 2 ^ (8 * k) ≡ 256 ^ k
+bytes_bits k = pow_groups 2 8 k
+
+-- A number of `w` bits fits into `octets w` bytes.
+pub octets_fit : {w n : ℕ} → IsWidth w n → n < 256 ^ octets w
+octets_fit {w} {n} width =
+    subst (λ it. n < it) (bytes_bits (octets w)) (width_fits width (8 * octets w) (omega only))
+
+-- A width above `b` bits is a number of at least 2 ^ b.
+pub width_above : {w x : ℕ} → IsWidth w x → (b : ℕ) → b < w → 2 ^ b ≤ x
+width_above {w} (_, below) b gt = omega only (below (omega only (gt)), two-pow-le-two-pow b (w - 1) (omega only (gt)))

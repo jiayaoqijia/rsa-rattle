@@ -1,0 +1,292 @@
+// Copyright 2026 The num-bigint-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Numbers from and to digits in a small base.
+
+use crate::comparing::trim;
+use crate::count;
+use crate::dividing::{div_rem, divide_by};
+use crate::reciprocal::Divisor;
+use crate::scaling::multiply_add;
+
+/// How many digits in this base go at once, and how many numbers these write. It is 0 if that is 2^64.
+fn at_once(radix: u64) -> (usize, u64)
+    requires { (2 ≤ radix) × (radix ≤ 256) }
+    ensures { (0 < result.0) × (result.0 ≤ 64) }
+    ensures { radix ^ result.0 ≡ cond (eqb result.1 0) (2 ^ 64) result.1 }
+{
+    if radix == 10 {
+        return (19, 10_000_000_000_000_000_000);
+    }
+    let most = u64::MAX / radix;
+    let mut power = 1;
+    let mut scale = radix;
+    while scale <= most {
+        power += 1;
+        scale *= radix;
+    }
+    if scale as u128 * radix as u128 == 0x1_0000_0000_0000_0000 { (power + 1, 0) } else { (power, scale) }
+}
+
+/// Whether all are digits in this base.
+fn all_below(digits: &[u8], radix: u64) -> bool
+    ensures { specs.int.TrueIf result (specs.AllBelow radix digits.now) }
+{
+    let mut i = 0;
+    while i < digits.len() {
+        if digits[i] as u64 >= radix {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+/// The number that a few digits write, the highest first.
+#[inline]
+fn few(digits: &[u8], radix: u64) -> u64
+    requires { specs.AllBelow radix digits.now × (2 ≤ radix) × (radix ^ length digits.now ≤ 2 ^ 64) }
+    ensures { (result ≡ specs.highest_first radix digits.now) × (result < radix ^ length digits.now) }
+{
+    let mut number = 0;
+    let mut i = 0;
+    while i < digits.len() {
+        number = number * radix + digits[i] as u64;
+        i += 1;
+    }
+    number
+}
+
+/// The number that these digits write, the highest first.
+pub fn of_radix(text: &[u8], radix: u64) -> Option<Vec<u64>>
+    requires { (2 ≤ radix) × (radix ≤ 256) }
+    ensures {
+        elim result [
+          Some digits ↦ specs.AllBelow radix text.now × specs.Writes digits (specs.highest_first radix text.now)
+        | None ↦ ¬ specs.AllBelow radix text.now
+        ]
+    }
+{
+    if !all_below(text, radix) {
+        return None;
+    }
+    let (power, scale) = at_once(radix);
+    let mut digits = if scale == 0 { of_groups(text, radix, power) } else { of_scaled(text, radix, power, scale) };
+    trim(&mut digits);
+    Some(digits)
+}
+
+/// Each group of digits in this base makes one digit.
+fn of_groups(text: &[u8], radix: u64, power: usize) -> Vec<u64>
+    requires { specs.AllBelow radix text.now × (2 ≤ radix) × (0 < power) × (radix ^ power ≡ 2 ^ 64) }
+    ensures { specs.AreDigits result × (specs.value result ≡ specs.highest_first radix text.now) }
+{
+    let mut digits = Vec::with_capacity(text.len() / power + 1);
+    let mut left = text.len();
+    while left >= power {
+        left -= power;
+        digits.push(few(&text[left..left + power], radix));
+    }
+    digits.push(few(&text[..left], radix));
+    digits
+}
+
+/// Each group of digits in this base is added to `scale` times what came before.
+fn of_scaled(text: &[u8], radix: u64, power: usize, scale: u64) -> Vec<u64>
+    requires { specs.AllBelow radix text.now × (2 ≤ radix) × (0 < power) × (radix ^ power ≡ scale) }
+    ensures { specs.AreDigits result × (specs.value result ≡ specs.highest_first radix text.now) }
+{
+    let mut done = text.len() % power;
+    let mut digits = vec![few(&text[..done], radix)];
+    while done < text.len() {
+        multiply_add(&mut digits, scale, few(&text[done..done + power], radix));
+        done += power;
+    }
+    digits
+}
+
+/// The digits of the number in this base, the lowest first, with no zeros at the top.
+pub fn to_radix(digits: &[u64], radix: u64) -> Vec<u8>
+    requires { specs.AreDigits digits.now × specs.IsTrimmed digits.now × (2 ≤ radix) × (radix ≤ 256) }
+    ensures {
+        specs.AllBelow radix result × specs.IsTrimmed result
+        × (specs.lowest_first radix result ≡ specs.value digits.now)
+    }
+{
+    if digits.len() <= 1 {
+        return one_digit(digits, radix);
+    }
+    let (power, scale) = at_once(radix);
+    if scale == 0 {
+        let (mut made, last) = to_groups(digits, radix, power);
+        push_last(&mut made, last, radix);
+        return made;
+    }
+    if digits.len() <= 2 * CHUNK {
+        return to_scaled(digits, radix, power, scale);
+    }
+    to_chunks(digits, radix, power, scale)
+}
+
+/// The same for a number below 2^64.
+fn one_digit(digits: &[u64], radix: u64) -> Vec<u8>
+    requires { specs.IsTrimmed digits.now × (length digits.now ≤ 1) × (2 ≤ radix) × (radix ≤ 256) }
+    ensures {
+        specs.AllBelow radix result × specs.IsTrimmed result
+        × (specs.lowest_first radix result ≡ specs.value digits.now)
+    }
+{
+    let mut made = Vec::new();
+    if !digits.is_empty() {
+        push_last(&mut made, digits[0], radix);
+    }
+    made
+}
+
+/// With more than twice as many digits, the text is made in chunks of about so many. Long division by a number of that
+/// many digits is faster than as many divisions by one digit.
+const CHUNK: usize = 32;
+
+/// Division by a power of `scale` gives a chunk of digits in this base.
+fn to_chunks(digits: &[u64], radix: u64, power: usize, scale: u64) -> Vec<u8>
+    requires { specs.AreDigits digits.now × specs.IsTrimmed digits.now × (0 < length digits.now) }
+    requires radix { (2 ≤ radix) × (radix ≤ 256) × (0 < power) × (power ≤ 64) × (radix ^ power ≡ scale) }
+    ensures {
+        specs.AllBelow radix result × specs.IsTrimmed result
+        × (specs.lowest_first radix result ≡ specs.value digits.now)
+    }
+{
+    let divisor = chunk_scale(scale);
+    let mut made = Vec::new();
+    let mut left = digits.to_vec();
+    while left.len() > 2 * CHUNK {
+        let (quotient, rest) = div_rem(&left, &divisor);
+        push_chunk(&mut made, &to_scaled(&rest, radix, power, scale), power * CHUNK);
+        left = quotient;
+    }
+    made.extend_from_slice(&to_scaled(&left, radix, power, scale));
+    made
+}
+
+/// `scale^CHUNK`
+fn chunk_scale(scale: u64) -> Vec<u64>
+    requires { 2 ≤ scale }
+    ensures { specs.Writes result (scale ^ 32) }
+{
+    let mut made = vec![1];
+    let mut i = 0;
+    while i < CHUNK {
+        multiply_add(&mut made, scale, 0);
+        i += 1;
+    }
+    trim(&mut made);
+    made
+}
+
+/// Adds a chunk, and zeros until it has `room` digits.
+fn push_chunk(made: &mut Vec<u8>, chunk: &[u8], room: usize)
+    requires { length chunk.now ≤ room }
+    ensures { made.new ≡ made.old ++ chunk.now ++ specs.replicate (room - length chunk.now) 0 }
+{
+    made.extend_from_slice(chunk);
+    made.extend_from_slice(&vec![0; room - chunk.len()]);
+}
+
+/// Adds the digits of the top.
+fn push_last(made: &mut Vec<u8>, number: u64, radix: u64)
+    requires { (2 ≤ radix) × (radix ≤ 256) × (0 < number) × specs.AllBelow radix made.old }
+    ensures { specs.AllBelow radix made.new × specs.IsTrimmed made.new }
+    ensures {
+        specs.lowest_first radix made.new ≡ specs.lowest_first radix made.old + number * radix ^ length made.old
+    }
+{
+    if radix == 10 { push_rest(made, number, 10) } else { push_rest(made, number, radix) }
+}
+
+/// The compiler turns division by a known radix into a product.
+#[inline(always)]
+fn push_rest(made: &mut Vec<u8>, number: u64, radix: u64)
+    requires { (2 ≤ radix) × (radix ≤ 256) × (0 < number) × specs.AllBelow radix made.old }
+    ensures { specs.AllBelow radix made.new × specs.IsTrimmed made.new }
+    ensures {
+        specs.lowest_first radix made.new ≡ specs.lowest_first radix made.old + number * radix ^ length made.old
+    }
+{
+    let mut last = number;
+    while last > 0 {
+        made.push((last % radix) as u8);
+        last /= radix;
+    }
+}
+
+/// Each digit but the top one makes a group of digits in this base. It gives the top one too.
+fn to_groups(digits: &[u64], radix: u64, power: usize) -> (Vec<u8>, u64)
+    requires { specs.AreDigits digits.now × specs.IsTrimmed digits.now × (0 < length digits.now) }
+    requires radix { (2 ≤ radix) × (radix ≤ 256) × (radix ^ power ≡ 2 ^ 64) }
+    ensures { specs.AllBelow radix result.0 × (0 < result.1) }
+    ensures {
+        specs.lowest_first radix result.0 + result.1 * radix ^ length result.0 ≡ specs.value digits.now
+    }
+{
+    let most = count(digits) - 1;
+    let mut made = Vec::new();
+    let mut i = 0;
+    while i < most {
+        push_group(&mut made, digits[i], radix, power);
+        i += 1;
+    }
+    (made, digits[most])
+}
+
+/// Division by `scale` gives a group of digits in this base, until one digit is left.
+fn to_scaled(digits: &[u64], radix: u64, power: usize, scale: u64) -> Vec<u8>
+    requires { specs.AreDigits digits.now × specs.IsTrimmed digits.now }
+    requires radix { (2 ≤ radix) × (radix ≤ 256) × (0 < power) × (radix ^ power ≡ scale) }
+    ensures {
+        specs.AllBelow radix result × specs.IsTrimmed result
+        × (specs.lowest_first radix result ≡ specs.value digits.now)
+    }
+{
+    if digits.len() <= 1 {
+        return one_digit(digits, radix);
+    }
+    let mut made = Vec::new();
+    let mut left = digits.to_vec();
+    let by = Divisor::new(scale);
+    while left.len() > 1 {
+        let rest = divide_by(&mut left, &by);
+        push_group(&mut made, rest, radix, power);
+        trim(&mut left);
+    }
+    push_last(&mut made, left[0], radix);
+    made
+}
+
+/// `power` digits in this base, the lowest first.
+fn push_group(made: &mut Vec<u8>, number: u64, radix: u64, power: usize)
+    requires { (2 ≤ radix) × (radix ≤ 256) × (number < radix ^ power) × specs.AllBelow radix made.old }
+    ensures keeps { specs.AllBelow radix made.new × (length made.new ≡ length made.old + power) }
+    ensures {
+        specs.lowest_first radix made.new ≡ specs.lowest_first radix made.old + number * radix ^ length made.old
+    }
+{
+    if radix == 10 { push_digits(made, number, 10, power) } else { push_digits(made, number, radix, power) }
+}
+
+/// The same, in line for the reason above.
+#[inline(always)]
+fn push_digits(made: &mut Vec<u8>, number: u64, radix: u64, power: usize)
+    requires { (2 ≤ radix) × (radix ≤ 256) × (number < radix ^ power) × specs.AllBelow radix made.old }
+    ensures keeps { specs.AllBelow radix made.new × (length made.new ≡ length made.old + power) }
+    ensures {
+        specs.lowest_first radix made.new ≡ specs.lowest_first radix made.old + number * radix ^ length made.old
+    }
+{
+    let mut left = number;
+    let mut i = 0;
+    while i < power {
+        made.push((left % radix) as u8);
+        left /= radix;
+        i += 1;
+    }
+}

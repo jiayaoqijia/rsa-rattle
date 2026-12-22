@@ -1,0 +1,147 @@
+-- Copyright 2026 The num-bigint-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Numbers from and to text.
+from RattleGenerated.Prelude use ThisTarget
+mod Text {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌
+use Rattle.core.specs.Numbers.Radix as radix
+use Rattle.digits.crate.needs {𝓁} as needs
+from Rattle.core.specs.Numbers.Writing use digits_within, symbol
+from Rattle.core.specs.Lemmas.Text.Utf8 use encode_ascii
+from Rattle.core.specs.Text.Char use digit_value
+from Rattle.digits.crate.proofs.Radix {𝓁} use take_more
+from Rattle.digits.specs use AllBelow, IsNumeral, Writes, highest_first, text, underscore, value, without_underscores
+from Rattle.digits.specs.Lemmas.Texts use are_digits, are_digits_back, shown, shown_is, value_after_is, without-append
+from Rattle.digits.specs.Lemmas.Values use found
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from native.List use drop, get_elem?, get_or, length, take, take_of_length-le
+from std.Bool use cond
+from std.List use List, [], append-nil, map, map-append, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Reading
+
+-- One byte more.
+next_symbols : (text : List ℕ) (i byte : ℕ) → get_elem? text i ≡ some byte
+    → map digit_value (without_underscores (take (i + 1) text))
+      ≡ map digit_value (without_underscores (take i text))
+        ++ map digit_value (cond (eqb byte underscore) [] [ byte ])
+next_symbols text i byte is =
+    ap (λ it. map digit_value (without_underscores it)) (take_more text i is)
+    ∙ ap (map digit_value) (without-append (take i text) [ byte ]
+        ∙ ap (λ it. without_underscores (take i text) ++ it) (append-nil (cond (eqb byte underscore) [] [ byte ])))
+    ∙ map-append digit_value (without_underscores (take i text)) (cond (eqb byte underscore) [] [ byte ])
+
+pub text-parse-loop-i-preserved : needs.text-parse-loop-i-preserved-goal
+text-parse-loop-i-preserved known =
+    let text = known.args.text.now in
+    let i = known.loop-i.i in
+    let byte = known.element-text-2.value in
+    let (_, so_far) = known.loop-i.invariant in
+    let is = known.element-text-2.is in
+    let next = next_symbols text i byte is in
+    let old = map digit_value (without_underscores (take i text)) in
+    rw known.i.is (omega only ((found text is).0),
+      elim known.if-text-ne95.branch [
+        inl way ↦
+          way.symbols-is ∙ way.push.ensures.value ∙ ap (λ it. it ++ [ way.digit_value.result ]) so_far
+          ∙ ap (λ it. old ++ [ it ]) way.digit_value.ensures.value
+          ∙ ap (λ c. old ++ map digit_value (cond c [] [ byte ]))
+              (sym ((eqb-eq-false_iff byte underscore).1 way.if-text-ne95.is))
+          ∙ sym next
+      | inr way ↦
+          way.symbols-is ∙ so_far ∙ sym (append-nil old)
+          ∙ ap (λ c. old ++ map digit_value (cond c [] [ byte ]))
+              (sym ((eqb-eq-true_iff byte underscore).1 way.if-text-ne95.is))
+          ∙ sym next
+      ])
+
+not_empty : (text : List ℕ) → 0 < length text → get_or text 0 0 ≢ underscore → without_underscores text ≢ []
+not_empty [] no_byte _ _ = omega only (no_byte)
+not_empty (x ∷ rest) _ first is =
+    let kept : without_underscores (x ∷ rest) ≡ x ∷ without_underscores rest =
+      ap (λ c. cond c [] [ x ] ++ without_underscores rest) ((eqb-eq-false_iff x underscore).1 first) in
+    let none : x ∷ without_underscores rest ≡ [] = sym kept ∙ is in
+    cc only (none)
+
+read : {base : ℕ} {text symbols : List ℕ} (result : Option (List ℕ))
+    → symbols ≡ map digit_value (without_underscores text)
+    → 0 < length text
+    → get_or text 0 0 ≢ underscore
+    → elim result [
+        | some digits ↦ AllBelow base symbols × Writes digits (highest_first base symbols)
+        | none ↦ ¬ AllBelow base symbols
+      ]
+    → elim result [
+        | some digits ↦ IsNumeral base text (value digits) × Writes digits (value digits)
+        | none ↦ (n : ℕ) → ¬ IsNumeral base text n
+      ]
+read {base} {text} (some digits) is more first written =
+    let (below, (fit, trimmed, same)) = written in
+    let w = without_underscores text in
+    ((first, (not_empty text more first, are_digits_back base w (subst (AllBelow base) is below),
+        value_after_is base 0 w ∙ omega only (same, ap (highest_first base) is))),
+      (fit, trimmed, refl))
+read {base} {text} none is _ _ not_below =
+    λ n numeral. not_below (subst (AllBelow base) (sym is) (are_digits base (without_underscores text) numeral.1.1))
+
+pub text-parse-returns : needs.text-parse-returns-goal
+text-parse-returns known =
+    let text = known.args.text.now in
+    let (within, so_far) = known.loop-i.invariant in
+    let all = known.deref.ensures.value ∙ so_far
+      ∙ ap (λ it. map digit_value (without_underscores it))
+          (take_of_length-le text (omega only (known.loop-i-test.is, known.len-2.ensures.value))) in
+    let (inside, first) = found text known.element-text.is in
+    read known.of_radix.result all inside (λ e. known.if-text-eq95.is (sym first ∙ e)) known.of_radix.ensures.value
+
+-- ---- Writing
+
+pub text-show-symbol-requires : needs.text-show-symbol-requires-goal
+text-show-symbol-requires known =
+    let symbols = known.to_radix-symbols.result in
+    let (_, _, _, few) = known.requires in
+    let (inside, is) = found symbols (ap (λ xs. get_elem? xs known.i.result) (sym known.deref.ensures.value)
+      ∙ known.element-value.is) in
+    omega only (known.to_radix-symbols.ensures.value.0 known.i.result inside, is, few)
+
+drop_one : (xs : List ℕ) (i : ℕ) {x : ℕ} → get_elem? xs i ≡ some x → drop i xs ≡ x ∷ drop (i + 1) xs
+drop_one [] i is = absurd (omega only ((found [] {i = i} is).0))
+drop_one (y ∷ xs) zero is = ap (λ it. it ∷ xs) (found (y ∷ xs) {i = 0} is).1
+drop_one (y ∷ xs) (suc i) {x} is = drop_one xs i is
+    ∙ ap (λ n. x ∷ drop n (y ∷ xs)) {x = suc (i + 1)} {y = suc i + 1} (omega only)
+
+pub text-show-loop-i-preserved : needs.text-show-loop-i-preserved-goal
+text-show-loop-i-preserved known =
+    let symbols = known.to_radix-symbols.result in
+    let (within, so_far) = known.loop-i.invariant in
+    let is = ap (λ xs. get_elem? xs known.i.result) (sym known.deref.ensures.value) ∙ known.element-value.is in
+    let u = known.args.is_upper in
+    let digit = known.element-value.value in
+    let ascii = known.symbol.ensures.value.1 in
+    (omega only (within, known.i.is),
+      known.push-2.ensures.value
+        ∙ ap (λ it. known.loop-i.text ++ it) (encode_ascii ascii)
+        ∙ ap (λ it. known.loop-i.text ++ [ it ]) known.symbol.ensures.value.0
+        ∙ ap (λ it. it ++ [ symbol u digit ]) (so_far
+            ∙ ap (λ n. shown u (drop n symbols)) {y = known.i.result + 1} (omega only (known.i.is,
+              known.loop-i-test.is)))
+        ∙ ap (shown u) (sym (drop_one symbols known.i.result is)))
+
+pub text-show-returns : needs.text-show-returns-goal
+text-show-returns known =
+    let symbols = known.to_radix-symbols.result in
+    let u = known.args.is_upper in
+    let base = known.args.radix in
+    let n = value known.args.digits.now in
+    let (_, _, two, _) = known.requires in
+    let (below, trimmed, is) = known.to_radix-symbols.ensures.value in
+    let more : 0 < length symbols = omega only (known.if-i-eq0.is, known.len-i.ensures.value) in
+    known.loop-i.invariant.1
+    ∙ ap (λ i. shown u (drop i symbols)) {y = 0} (omega only (known.loop-i-test.is))
+    ∙ sym (shown_is u base two n symbols more below trimmed (omega only (is)))
+    ∙ ap (digits_within u base n) is

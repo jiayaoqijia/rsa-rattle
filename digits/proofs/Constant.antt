@@ -1,0 +1,511 @@
+-- Copyright 2026 The crypto-bigint-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Loops for secrets.
+from RattleGenerated.Prelude use ThisTarget
+mod Constant {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.digits.crate.needs {𝓁} as needs
+from Rattle.digits.crate.proofs.Adding {𝓁} use add_step, subtract_step
+from Rattle.digits.crate.proofs.Growing {𝓁} use same_digits
+from Rattle.digits.crate.proofs.Montgomery {𝓁} use kept_product, next_power, squared, upper_copied
+from Rattle.digits.specs use AreDigits, AreZeros, IsBelow, Keeps, Stands, row, value, value_below, weight
+from Rattle.digits.specs.Lemmas.Places use pow_groups
+from Rattle.digits.specs.Lemmas.Values use
+    digits_drop, digits_set, digits_take, found, keeps_set, value_below-suc, value_below-zero, value_fits, value_same,
+    weight-zero, weight_in_bits, zeros_replicate
+from native.Bits use
+    bit_and-two-pow-sub-one, bit_and-zero, bit_and_comm, bit_xor-eq-zero_iff, bit_xor-lt-two-pow, bit_xor-zero,
+    bit_xor_cancel_left, zero-bit_and
+from native.Bool use eqb, leb, ltb
+from native.List use
+    drop, elements, ext_get_or, get_elem?, get_or, get_or-eq_default, get_or-set-ne, get_or-set_same, length,
+    length-drop, length-set, lengths, replicate, set, take
+from native.Nat use add-mul, div-eq_of_lt, mod-eq_of_lt, mod-lt, mul-le-mul_left, mul-le-mul_right, pow-suc, pow-zero
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, ◌++◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Small facts
+
+-- One more digit of a number.
+next_digit : (xs : List ℕ) (i : ℕ) {x : ℕ} → get_or xs i 0 ≡ x → value_below xs (i + 1) ≡ value_below xs i + x * weight i
+next_digit xs i is = value_below-suc xs i ∙ ap (λ it. value_below xs i + it * weight i) is
+
+cond_zero : (e : Bool) (n : ℕ) → cond e n n ≡ n
+cond_zero true n = refl
+cond_zero false n = refl
+
+-- A digit under a mask of no bits or all.
+masked_word : (y m : ℕ) → y < 2 ^ 64 → (m ≡ 0) ⊎ (m ≡ 2 ^ 64 - 1) → bit_and y m ≡ cond (eqb m 0) 0 y
+masked_word y m _ (inl is) = subst (λ k. bit_and y k ≡ cond (eqb k 0) 0 y) (sym is) (bit_and-zero y)
+masked_word y m small (inr is) =
+    subst (λ k. bit_and y k ≡ cond (eqb k 0) 0 y) (sym is) (bit_and-two-pow-sub-one 64 y ∙ mod-eq_of_lt small)
+
+masked_sum : (e : Bool) (a b c w : ℕ) → a + cond e 0 b + cond e 0 c * w ≡ a + cond e 0 (b + c * w)
+masked_sum true a b c w = omega only
+masked_sum false a b c w = omega only
+
+-- One digit or the other, chosen by a mask.
+chosen_word : (a b m : ℕ) → a < 2 ^ 64 → b < 2 ^ 64 → (m ≡ 0) ⊎ (m ≡ 2 ^ 64 - 1)
+    → bit_xor a (bit_and m (bit_xor a b)) ≡ cond (eqb m 0) a b
+chosen_word a b m _ _ (inl is) =
+    subst (λ k. bit_xor a (bit_and k (bit_xor a b)) ≡ cond (eqb k 0) a b) (sym is)
+      (ap (bit_xor a) (zero-bit_and (bit_xor a b)) ∙ bit_xor-zero a)
+chosen_word a b m a_small b_small (inr is) =
+    let small : bit_xor a b < 2 ^ 64 = bit_xor-lt-two-pow 64 a b a_small b_small in
+    subst (λ k. bit_xor a (bit_and k (bit_xor a b)) ≡ cond (eqb k 0) a b) (sym is)
+      (ap (bit_xor a) (bit_and_comm (2 ^ 64 - 1) (bit_xor a b) ∙ bit_and-two-pow-sub-one 64 (bit_xor a b)
+          ∙ mod-eq_of_lt small)
+        ∙ bit_xor_cancel_left a b)
+
+select_value : (e : Bool) (x x0 y : List ℕ) → ((j : ℕ) → get_or x j 0 ≡ cond e (get_or x0 j 0) (get_or y j 0))
+    → value x ≡ cond e (value x0) (value y)
+select_value true x x0 y same = value_same x x0 same
+select_value false x x0 y same = value_same x y same
+
+-- The mask that picks a row: all ones for the row asked for, else none.
+mask_of : (j k t m : ℕ) → j < 16 → k < 16 → t ≡ (bit_xor j k + 2 ^ 64 - 1) % 2 ^ 64
+    → m ≡ (0 + 2 ^ 64 - t / 2 ^ 63) % 2 ^ 64
+    → ((j ≡ k) → m ≡ 2 ^ 64 - 1) × ((j ≢ k) → m ≡ 0)
+mask_of j k t m j_small k_small t_is m_is =
+    let d_small : bit_xor j k < 2 ^ 4 = bit_xor-lt-two-pow 4 j k j_small k_small in
+    let iff = bit_xor-eq-zero_iff j k in
+    (λ same. omega only (iff.1 same, t_is, m_is),
+      λ apart.
+        let cases : (bit_xor j k ≡ 0) ⊎ (0 < bit_xor j k) = omega only in
+        elim cases [
+          inl none ↦ absurd (apart (iff.0 none))
+        | inr some_bit ↦ omega only (some_bit, d_small, t_is, m_is)
+        ])
+
+-- ---- Sums and differences
+
+pub constant-subtract-loop-i-init : needs.constant-subtract-loop-i-init-goal
+constant-subtract-loop-i-init known =
+    ((known.requires.are_digits.0, refl), omega only, omega only (value_below-zero known.args.y.now))
+
+pub constant-subtract-loop-i-preserved : needs.constant-subtract-loop-i-preserved-goal
+constant-subtract-loop-i-preserved known =
+    let (keeps, _, so_far) = known.loop-i.invariant in
+    let now = known.loop-i.x in
+    let i = known.loop-i.i in
+    let next = known.i.is in
+    let less = known.borrowing_sub-left in
+    let (_, is) = found known.args.y.now known.element-y.is in
+    let (here, _) = found now known.element-x.is in
+    (keeps_set keeps less.range-field-0, omega only (next, here, keeps.1, length-set now i less.result.0),
+      rw next
+        (ap (λ it. value (set now i less.result.0) + it) (next_digit known.args.y.now i is)
+          ∙ subtract_step now i _ _ _ _ known.loop-i.borrow less.result.1 known.element-x.is less.ensures.value
+              so_far))
+
+pub constant-add_masked-loop-i-init : needs.constant-add_masked-loop-i-init-goal
+constant-add_masked-loop-i-init known =
+    let e = eqb known.args.mask 0 in
+    ((known.requires.are_digits.0, refl), omega only,
+      omega only (cond_zero e 0, ap (λ it. cond e 0 it) (value_below-zero known.args.y.now)))
+
+pub constant-add_masked-loop-i-preserved : needs.constant-add_masked-loop-i-preserved-goal
+constant-add_masked-loop-i-preserved known =
+    let (keeps, _, so_far) = known.loop-i.invariant in
+    let now = known.loop-i.x in
+    let i = known.loop-i.i in
+    let next = known.i.is in
+    let sum = known.carrying_add-sum in
+    let e = eqb known.args.mask 0 in
+    let y = known.args.y.now in
+    let (_, is) = found y known.element-y.is in
+    let (here, _) = found now known.element-x.is in
+    let word = masked_word known.element-y.value known.args.mask known.ranges-y.value known.requires.mask in
+    (keeps_set keeps sum.range-field-0, omega only (next, here, keeps.1, length-set now i sum.result.0),
+      rw next
+        (add_step now i _ _ _ known.loop-i.carry sum.result.1 known.element-x.is sum.ensures.value so_far
+          ∙ ap (λ it. value known.args.x.old + cond e 0 (value_below y i) + it * weight i) word
+          ∙ masked_sum e (value known.args.x.old) _ _ _
+          ∙ ap (λ it. value known.args.x.old + cond e 0 it) (sym (next_digit y i is))))
+
+-- A digit and what is carried into it, as `overflowing_add` says it.
+carried_word : {d c low : ℕ} {over : Bool} → d < 2 ^ 64 → c < 2 ^ 64 → low ≡ (d + c) % 2 ^ 64
+    → over ≡ leb (2 ^ 64) (d + c) → low + cond over (2 ^ 64) 0 ≡ d + c + cond false 1 0
+carried_word small c_small is over = grind only (small, c_small, is, over)
+
+borrowed_word : {d c low : ℕ} {under : Bool} → d < 2 ^ 64 → c < 2 ^ 64 → low ≡ (d + 2 ^ 64 - c) % 2 ^ 64
+    → under ≡ ltb d c → low + c + cond false 1 0 ≡ d + cond under (2 ^ 64) 0
+borrowed_word small c_small is under = grind only (small, c_small, is, under)
+
+one_of : (b : Bool) (w : ℕ) → cond b 1 0 * w ≡ cond b w 0
+one_of true w = omega only
+one_of false w = omega only
+
+at_most_one : (b : Bool) → cond b 1 0 ≤ 1
+at_most_one true = omega only
+at_most_one false = omega only
+
+pub constant-add_digit-loop-i-init : needs.constant-add_digit-loop-i-init-goal
+constant-add_digit-loop-i-init known =
+    ((known.requires.are_digits, refl), omega only, λ p. absurd (omega only (p)),
+      omega only (ap (λ it. known.args.digit * it) weight-zero))
+
+pub constant-add_digit-loop-i-preserved : needs.constant-add_digit-loop-i-preserved-goal
+constant-add_digit-loop-i-preserved known =
+    let (keeps, _, few, so_far) = known.loop-i.invariant in
+    let now = known.loop-i.x in
+    let i = known.loop-i.i in
+    let next = known.i.is in
+    let sum = known.overflowing_add-sum in
+    let (here, _) = found now known.element-x.is in
+    let c_small : known.loop-i.carry < 2 ^ 64 = known.ranges-loop-i.carry in
+    let step = add_step now i known.loop-i.carry sum.result.0 (value now) false sum.result.1 known.element-x.is
+      (carried_word known.ranges-x.value c_small sum.ensures.value sum.ensures.overflow) (omega only) in
+    (keeps_set keeps sum.range-field-0, omega only (next, here, keeps.1, length-set now i sum.result.0),
+      λ _. at_most_one sum.result.1,
+      rw next (omega only (step, so_far, one_of sum.result.1 (weight (i + 1)))))
+
+pub constant-subtract_digit-loop-i-init : needs.constant-subtract_digit-loop-i-init-goal
+constant-subtract_digit-loop-i-init known =
+    ((known.requires.are_digits, refl), omega only, λ p. absurd (omega only (p)),
+      omega only (ap (λ it. known.args.digit * it) weight-zero))
+
+pub constant-subtract_digit-loop-i-preserved : needs.constant-subtract_digit-loop-i-preserved-goal
+constant-subtract_digit-loop-i-preserved known =
+    let (keeps, _, few, so_far) = known.loop-i.invariant in
+    let now = known.loop-i.x in
+    let i = known.loop-i.i in
+    let next = known.i.is in
+    let less = known.overflowing_sub-left in
+    let (here, _) = found now known.element-x.is in
+    let c_small : known.loop-i.borrow < 2 ^ 64 = known.ranges-loop-i.borrow in
+    let step = subtract_step now i known.loop-i.borrow less.result.0 (value now) 0 false less.result.1
+      known.element-x.is (borrowed_word known.ranges-x.value c_small less.ensures.value less.ensures.overflow)
+      (omega only) in
+    (keeps_set keeps less.range-field-0, omega only (next, here, keeps.1, length-set now i less.result.0),
+      λ _. at_most_one less.result.1,
+      rw next (omega only (step, so_far, one_of less.result.1 (weight (i + 1)))))
+
+-- ---- Choosing
+
+pub constant-select-loop-i-preserved : needs.constant-select-loop-i-preserved-goal
+constant-select-loop-i-preserved known =
+    let (keeps, _, done, rest) = known.loop-i.invariant in
+    let now = known.loop-i.x in
+    let i = known.loop-i.i in
+    let next = known.i.is in
+    let e = eqb known.args.mask 0 in
+    let x0 = known.args.x.old in
+    let y = known.args.y.now in
+    let (here, d_is) = found now known.element-x.is in
+    let (_, y_is) = found y known.element-y.is in
+    let word = chosen_word known.element-x.value known.element-y.value known.args.mask known.ranges-d.d
+      known.ranges-y.value known.requires.mask in
+    let v = bit_xor known.element-x.value (bit_and known.args.mask (bit_xor known.element-x.value known.element-y.value)) in
+    let v_small : v < 2 ^ 64 =
+      subst (λ it. it < 2 ^ 64) (sym word)
+        (elim e as (λ b. cond b known.element-x.value known.element-y.value < 2 ^ 64) [
+          true ↦ known.ranges-d.d
+        | false ↦ known.ranges-y.value
+        ]) in
+    let first : get_or x0 i 0 ≡ known.element-x.value = sym (rest i (omega only)) ∙ d_is in
+    (keeps_set keeps v_small, omega only (next, here, keeps.1, length-set now i v),
+      λ j lt.
+        let cases : (j < i) ⊎ (j ≡ i) = omega only (lt, next) in
+        elim cases [
+          inl before ↦ get_or-set-ne now i j v 0 (omega only (before)) ∙ done j before
+        | inr same ↦
+            subst (λ k. get_or (set now i v) k 0 ≡ cond e (get_or x0 k 0) (get_or y k 0)) (sym same)
+              (get_or-set_same now i v 0 here ∙ word
+                ∙ ap (λ it. cond e it known.element-y.value) (sym first)
+                ∙ ap (λ it. cond e (get_or x0 i 0) it) (sym y_is))
+        ],
+      λ j ge. get_or-set-ne now i j v 0 (omega only (ge, next)) ∙ rest j (omega only (ge, next)))
+
+pub constant-select-returns-clause-unnamed-2 : needs.constant-select-returns-clause-unnamed-2-goal
+constant-select-returns-clause-unnamed-2 known =
+    let (keeps, bound, done, _) = known.loop-i.invariant in
+    let x = known.loop-i.x in
+    let x0 = known.args.x.old in
+    let y = known.args.y.now in
+    let e = eqb known.args.mask 0 in
+    let all : (j : ℕ) → get_or x j 0 ≡ cond e (get_or x0 j 0) (get_or y j 0) = λ j.
+      let cases : (j < known.loop-i.i) ⊎ (known.loop-i.i ≤ j) = omega only in
+      elim cases [
+        inl lt ↦ done j lt
+      | inr ge ↦
+          let past : length x ≤ j = omega only (ge, known.loop-i-test.is, known.len.ensures.value) in
+          rw (get_or-eq_default x 0 {n = j} past,
+              get_or-eq_default x0 0 {n = j} (omega only (past, keeps.1)),
+              get_or-eq_default y 0 {n = j} (omega only (past, keeps.1, known.requires.same)))
+            (sym (cond_zero e 0))
+      ] in
+    subst (λ it. value it ≡ cond e (value x0) (value y)) (sym known.end-x) (select_value e x x0 y all)
+
+pub constant-lookup-select-requires-clause-are_digits : needs.constant-lookup-select-requires-clause-are_digits-goal
+constant-lookup-select-requires-clause-are_digits known =
+    (known.loop-j.invariant.0.0,
+      subst AreDigits (sym known.index.ensures.value)
+        (digits_drop (known.loop-j.j * known.len-n.result)
+          (digits_take (known.loop-j.j * known.len-n.result + known.len-n.result) known.requires.are_digits.1)))
+
+pub constant-lookup-loop-j-preserved : needs.constant-lookup-loop-j-preserved-goal
+constant-lookup-loop-j-preserved known =
+    let (keeps, _, so_far) = known.loop-j.invariant in
+    let j = known.loop-j.j in
+    let index = known.args.index in
+    let n = known.len-n.result in
+    let table = known.args.table.now in
+    let chosen = known.loop-j.chosen in
+    let part = known.index.result.now in
+    let picked = known.select.ensures.unnamed-2 in
+    let (when_same, when_apart) = mask_of j index known.wrapping_sub.result known.wrapping_sub-mask.result
+      known.loop-j-test.is known.requires.room.1 known.wrapping_sub.ensures.value known.wrapping_sub-mask.ensures.value in
+    (((known.select.ensures.keeps.0, known.select.ensures.keeps.1 ∙ keeps.1)),
+      omega only (known.j.is, known.loop-j-test.is),
+      λ before.
+        let cases : (index ≡ j) ⊎ (index < j) = omega only (before, known.j.is) in
+        elim cases [
+          inl same ↦
+            let ones = when_same (sym same) in
+            let chose : value known.borrow-select.new ≡ value part =
+              subst (λ k. value known.borrow-select.new ≡ cond (eqb k 0) (value chosen) (value part)) ones picked in
+            chose ∙ ap value (known.index.ensures.value ∙ ap (λ k. row table n k) (sym same))
+        | inr less ↦
+            let none = when_apart (λ is. absurd (omega only (is, less))) in
+            let kept : value known.borrow-select.new ≡ value chosen =
+              subst (λ k. value known.borrow-select.new ≡ cond (eqb k 0) (value chosen) (value part)) none picked in
+            kept ∙ so_far less
+        ])
+
+pub constant-lookup-returns-clause-unnamed-2 : needs.constant-lookup-returns-clause-unnamed-2-goal
+constant-lookup-returns-clause-unnamed-2 known =
+    let (_, bound, so_far) = known.loop-j.invariant in
+    subst (λ it. value it ≡ value (row known.args.table.now (length known.args.chosen.old) known.args.index))
+      (sym known.end-chosen)
+      (so_far (omega only (bound, known.loop-j-test.is, known.requires.room.1))
+        ∙ ap (λ k. value (row known.args.table.now k known.args.index)) known.len-n.ensures.value)
+
+-- ---- Writing a row
+
+spliced_get : (old part : List ℕ) (at k : ℕ) → at + length part ≤ length old
+    → get_or ((take at (take (at + length part) old) ++ part) ++ drop (at + length part) old) k 0
+      ≡ cond (ltb k at || leb (at + length part) k) (get_or old k 0) (get_or part (k - at) 0)
+spliced_get old part at k fits = grind (elements, lengths)
+
+spliced_length : (old part : List ℕ) (at : ℕ) → at + length part ≤ length old
+    → length ((take at (take (at + length part) old) ++ part) ++ drop (at + length part) old) ≡ length old
+spliced_length old part at fits = grind (lengths)
+
+-- The table as it is written.
+written_whole : (old new mid part : List ℕ) (at len : ℕ)
+    → new ≡ (take at (take (at + len) old) ++ mid) ++ drop (at + len) old
+    → mid ≡ part → len ≡ length part
+    → new ≡ (take at (take (at + length part) old) ++ part) ++ drop (at + length part) old
+written_whole old new mid part at len is copied len_is =
+    is ∙ ap (λ it. (take at (take (at + len) old) ++ it) ++ drop (at + len) old) copied
+    ∙ ap (λ k. (take at (take (at + k) old) ++ part) ++ drop (at + k) old) len_is
+
+pub constant-put-returns-clause-written : needs.constant-put-returns-clause-written-goal
+constant-put-returns-clause-written known =
+    let old = known.args.table.old in
+    let part = known.args.row.now in
+    let at = known.args.at in
+    let whole = written_whole old _ _ part at _ (known.end-table ∙ known.index.ensures.value.1)
+      known.copy_from_slice.ensures.value known.len.ensures.value in
+    let at_k : (k : ℕ) → get_or known.args.table.new k 0
+        ≡ cond (ltb k at || leb (at + length part) k) (get_or old k 0) (get_or part (k - at) 0) = λ k.
+      ap (λ it. get_or it k 0) whole ∙ spliced_get old part at k known.requires in
+    let new_length : length known.args.table.new ≡ length old =
+      ap length whole ∙ spliced_length old part at known.requires in
+    ext_get_or 0 _ _ (grind (lengths, new_length, known.requires))
+      (λ i small. grind (elements, lengths, at_k (at + i), new_length, known.requires))
+
+pub constant-put-returns-clause-others : needs.constant-put-returns-clause-others-goal
+constant-put-returns-clause-others known start end apart =
+    let old = known.args.table.old in
+    let part = known.args.row.now in
+    let at = known.args.at in
+    let whole = written_whole old _ _ part at _ (known.end-table ∙ known.index.ensures.value.1)
+      known.copy_from_slice.ensures.value known.len.ensures.value in
+    let at_k : (k : ℕ) → get_or known.args.table.new k 0
+        ≡ cond (ltb k at || leb (at + length part) k) (get_or old k 0) (get_or part (k - at) 0) = λ k.
+      ap (λ it. get_or it k 0) whole ∙ spliced_get old part at k known.requires in
+    let new_length : length known.args.table.new ≡ length old =
+      ap length whole ∙ spliced_length old part at known.requires in
+    ext_get_or 0 _ _ (grind (lengths, new_length))
+      (λ i small. elim apart [
+          inl below ↦ grind (elements, lengths, at_k (start + i), new_length, below)
+        | inr above ↦ grind (elements, lengths, at_k (start + i), new_length, above)
+        ])
+
+pub constant-put-returns-clause-are_digits : needs.constant-put-returns-clause-are_digits-goal
+constant-put-returns-clause-are_digits known old_fit row_fit k =
+    let old = known.args.table.old in
+    let part = known.args.row.now in
+    let at = known.args.at in
+    let whole = written_whole old _ _ part at _ (known.end-table ∙ known.index.ensures.value.1)
+      known.copy_from_slice.ensures.value known.len.ensures.value in
+    let at_k : (k : ℕ) → get_or known.args.table.new k 0
+        ≡ cond (ltb k at || leb (at + length part) k) (get_or old k 0) (get_or part (k - at) 0) = λ k.
+      ap (λ it. get_or it k 0) whole ∙ spliced_get old part at k known.requires in
+    let new_length : length known.args.table.new ≡ length old =
+      ap length whole ∙ spliced_length old part at known.requires in
+    rw (at_k k)
+      (elim (ltb k known.args.at || leb (known.args.at + length known.args.row.now) k)
+        as (λ b. cond b (get_or known.args.table.old k 0) (get_or known.args.row.now (k - known.args.at) 0) < 2 ^ 64) [
+        true ↦ old_fit k
+      | false ↦ row_fit (k - known.args.at)
+      ])
+
+-- ---- Products
+
+pub constant-product_mod-multiply_rows-requires-clause-zeros :
+    needs.constant-product_mod-multiply_rows-requires-clause-zeros-goal
+constant-product_mod-multiply_rows-requires-clause-zeros known =
+    subst AreZeros (sym (same_digits
+        (replicate (length known.args.wide.old) 0) known.borrow-fill.new known.fill.ensures.value))
+      (zeros_replicate (length known.args.wide.old))
+
+pub constant-product_mod-reduce-requires-clause-small : needs.constant-product_mod-reduce-requires-clause-small-goal
+constant-product_mod-reduce-requires-clause-small known =
+    let a = value known.args.a.now in
+    let b = value known.args.b.now in
+    let m = value known.args.modulus.now in
+    let w = weight (length known.args.modulus.now) in
+    let b_fits : b < w =
+      subst (λ n. b < weight n) known.requires.b.1
+          (value_fits known.args.b.now (length known.args.b.now) known.requires.b.0) in
+    omega only (known.multiply_rows.ensures.unnamed-2, mul-le-mul_right b known.requires.a.2,
+      mul-le-mul_left m b_fits, known.requires.a.2)
+
+pub constant-product_mod-returns-clause-below : needs.constant-product_mod-returns-clause-below-goal
+constant-product_mod-returns-clause-below known =
+    let n = length known.args.modulus.now in
+    let new = known.borrow-reduce.new in
+    let inside : length new ≡ 2 * n =
+      known.borrow-reduce.length ∙ known.borrow-multiply_rows.length ∙ known.borrow-fill.length ∙ known.requires.wide in
+    subst (λ it. IsBelow known.args.modulus.now (drop n it)) (sym known.end-wide)
+      (digits_drop n known.reduce.ensures.keeps.0, omega only (length-drop n new, inside), known.reduce.ensures.less)
+
+pub constant-product_mod-returns-clause-unnamed-3 : needs.constant-product_mod-returns-clause-unnamed-3-goal
+constant-product_mod-returns-clause-unnamed-3 known x y (_, _, a_is) (_, _, b_is) =
+    let n = length known.args.modulus.now in
+    let (_, _, _, odd, _) = known.requires.modulus in
+    let new = known.borrow-reduce.new in
+    let inside : length new ≡ 2 * n =
+      known.borrow-reduce.length ∙ known.borrow-multiply_rows.length ∙ known.borrow-fill.length ∙ known.requires.wide in
+    subst (λ it. Stands known.args.modulus.now (drop n it) (x * y)) (sym known.end-wide)
+      (digits_drop n known.reduce.ensures.keeps.0, omega only (length-drop n new, inside),
+        kept_product {x = x} {y = y} (64 * n) odd (weight_in_bits n) a_is b_is known.reduce.ensures.less
+          (known.reduce.ensures.unnamed-3
+            ∙ ap (λ it. it % value known.args.modulus.now) known.multiply_rows.ensures.unnamed-2))
+
+pub constant-square_times-loop-i-preserved : needs.constant-square_times-loop-i-preserved-goal
+constant-square_times-loop-i-preserved known =
+    let m = known.args.modulus.now in
+    let i = known.loop-i.i in
+    let (_, long, _, so_far) = known.loop-i.invariant in
+    let is = upper_copied known.copy_from_slice.ensures.value known.index.ensures.value known.len.ensures.value in
+    (omega only (known.i.is, known.loop-i-test.is),
+      known.product_mod.ensures.wide ∙ long,
+      subst (IsBelow m) (sym is) known.product_mod.ensures.below,
+      λ x starts.
+        let now = so_far x starts in
+        subst (λ it. Stands m it (x ^ 2 ^ known.i.result)) (sym is)
+          (subst (Stands m (drop (length m) known.borrow-product_mod.new))
+            (squared x i ∙ ap (λ n. x ^ 2 ^ n) (sym known.i.is))
+            (known.product_mod.ensures.unnamed-3 (x ^ 2 ^ i) (x ^ 2 ^ i) now now)))
+
+-- ---- Powers
+
+pub constant-power-loop-j-preserved : needs.constant-power-loop-j-preserved-goal
+constant-power-loop-j-preserved known =
+    let m = known.args.modulus.now in
+    let n = length m in
+    let j = known.loop-j.j in
+    let (_, table_long, table_fit, wide_long, below, stands) = known.loop-j.invariant in
+    let chosen = known.loop-j.chosen in
+    let table = known.borrow-put.new in
+    let n_is : known.len-n.result ≡ n = known.len-n.ensures.value in
+    let written : row table n j ≡ chosen =
+      subst (λ c. drop (j * c) (take (j * c + n) table) ≡ chosen) n_is
+        (subst (λ l. drop (j * known.len-n.result) (take (j * known.len-n.result + l) table) ≡ chosen) below.1
+          known.put.ensures.written) in
+    (omega only (known.j.is, known.loop-j-test.is),
+      known.put.ensures.length ∙ table_long,
+      known.put.ensures.are_digits table_fit below.0,
+      known.multiply_by.ensures.wide ∙ wide_long,
+      known.multiply_by.ensures.below,
+      λ x starts.
+        let (now, rows) = stands x starts in
+        (subst (Stands m known.borrow-multiply_by.new)
+            (sym (ap (λ k. x ^ k) {x = known.j.result} {y = suc j} (omega only (known.j.is)) ∙ pow-suc x j))
+            (known.multiply_by.ensures.unnamed-3 (x ^ j) x now starts),
+          λ k small.
+            let cases : (k < j) ⊎ (k ≡ j) = omega only (small, known.j.is) in
+            elim cases [
+              inl before ↦
+                let up : k * n + n ≤ j * n = omega only (add-mul k 1 n, mul-le-mul_right {m = k + 1} {n = j} n (omega only (before))) in
+                subst (λ it. Stands m it (x ^ k))
+                  (sym (known.put.ensures.others (k * n) (k * n + n)
+                    (inl (subst (λ c. k * n + n ≤ j * c) (sym n_is) up))))
+                  (rows k before)
+            | inr same ↦
+                subst (λ i. Stands m (row table n i) (x ^ i)) (sym same) (subst (λ it. Stands m it (x ^ j)) (sym written) now)
+            ]))
+
+pub constant-power-loop-left-init : needs.constant-power-loop-left-init-goal
+constant-power-loop-left-init known =
+    let m = known.args.modulus.now in
+    let e = known.args.exponent.now in
+    let (bound, table_long, table_fit, wide_long, below, stands) = known.loop-j.invariant in
+    let j_is : known.loop-j.j ≡ 16 = omega only (bound, known.loop-j-test.is) in
+    let one_is : known.borrow-copy_from_slice-2.new ≡ known.args.one.now = known.copy_from_slice-2.ensures.value in
+    let left_is : known.left.result ≡ 16 * length e = known.left.is ∙ ap (λ k. 16 * k) known.len.ensures.value in
+    let small : value e < (2 ^ 4) ^ known.left.result =
+      subst (λ k. value e < k)
+        (weight_in_bits (length e) ∙ ap (λ k. 2 ^ k) {y = 4 * known.left.result} (omega only (left_is))
+          ∙ pow_groups 2 4 known.left.result)
+        (value_fits e (length e) known.requires.exponent.0) in
+    let none : value e / (2 ^ 4) ^ known.left.result ≡ 0 = div-eq_of_lt small in
+    (omega only (left_is),
+      table_long, table_fit, wide_long, below.1, below.0,
+      subst (IsBelow m) (sym one_is) known.requires.one.0,
+      λ x starts.
+        let (_, rows) = stands x starts in
+        (subst (λ it. Stands m it (x ^ (value e / (2 ^ 4) ^ known.left.result))) (sym one_is)
+            (subst (Stands m known.args.one.now) (sym (ap (λ k. x ^ k) none ∙ pow-zero x)) known.requires.one.1),
+          λ k small_k. rows k (omega only (small_k, j_is))))
+
+pub constant-power-loop-left-preserved : needs.constant-power-loop-left-preserved-goal
+constant-power-loop-left-preserved known =
+    let m = known.args.modulus.now in
+    let e = value known.args.exponent.now in
+    let left = known.loop-left.left in
+    let s = 2 ^ 4 in
+    let (bound, table_long, table_fit, wide_long, chosen_long, chosen_fit, below, stands) = known.loop-left.invariant in
+    let back : left - 1 ≡ known.left-2.result = sym known.left-2.is in
+    let group : known.group_at.result ≡ e / s ^ (left - 1) % s =
+      known.group_at.ensures.value ∙ ap (λ k. e / s ^ k % s) (sym back) in
+    let g_small : known.group_at.result < 16 =
+      subst (λ k. k < 16) (sym known.group_at.ensures.value) (mod-lt (e / s ^ known.left-2.result) (omega only)) in
+    (omega only (bound, known.left-2.is),
+      table_long, table_fit,
+      known.multiply_by-2.ensures.wide ∙ known.square_times.ensures.wide ∙ wide_long,
+      known.lookup.ensures.keeps.1 ∙ chosen_long, known.lookup.ensures.keeps.0,
+      known.multiply_by-2.ensures.below,
+      λ x starts.
+        let (now, rows) = stands x starts in
+        let a = e / s ^ left in
+        let squares = known.square_times.ensures.unnamed-3 (x ^ a) now in
+        let row_g = rows known.group_at.result g_small in
+        let picked : Stands m known.borrow-lookup.new (x ^ known.group_at.result) =
+          (known.lookup.ensures.keeps.0, known.lookup.ensures.keeps.1 ∙ chosen_long,
+            known.lookup.ensures.unnamed-2 ∙ ap (λ c. value (row known.loop-j.table c known.group_at.result)) chosen_long
+              ∙ row_g.2) in
+        let made = known.multiply_by-2.ensures.unnamed-3 ((x ^ a) ^ 2 ^ 4) (x ^ known.group_at.result) squares picked in
+        (subst (Stands m known.borrow-multiply_by-3.new)
+            (ap (λ it. (x ^ a) ^ s * x ^ it) group ∙ next_power x e s left (omega only) known.loop-left-test.is
+              ∙ ap (λ k. x ^ (e / s ^ k)) back) made,
+          rows))

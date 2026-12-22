@@ -1,0 +1,149 @@
+-- Copyright 2026 The num-bigint-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Sums and differences in place.
+from RattleGenerated.Prelude use ThisTarget
+mod Adding {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
+use Rattle.digits.crate.needs {𝓁} as needs
+from Rattle.digits.specs use value, value_below, weight
+from Rattle.digits.specs.Lemmas.Values use found, keeps_set, next_below, value-set, value_below-zero, weight-suc
+from native.Bool use leb, ltb
+from native.List use get_elem?, length-set, set
+from std.Bool use Bool, cond, false, true
+from std.List use List
+from std.Option use some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- One digit of a sum, with what is carried into it and out of it.
+pub add_step : (now : List ℕ) (i x low all : ℕ) {d : ℕ} (carry over : Bool)
+    → get_elem? now i ≡ some d
+    → low + cond over (2 ^ 64) 0 ≡ d + x + cond carry 1 0
+    → value now + cond carry (weight i) 0 ≡ all
+    → value (set now i low) + cond over (weight (i + 1)) 0 ≡ all + x * weight i
+add_step now i x low all {d} carry over read sum so_far =
+    let (inside, is) = found now read in
+    let written : value (set now i low) + d * weight i ≡ value now + low * weight i =
+      ap (λ it. value (set now i low) + it * weight i) (sym is) ∙ value-set now i low inside in
+    go carry over (ap (λ it. it * weight i) sum) so_far written
+  where
+    go : (carry over : Bool)
+        → (low + cond over (2 ^ 64) 0) * weight i ≡ (d + x + cond carry 1 0) * weight i
+        → value now + cond carry (weight i) 0 ≡ all
+        → value (set now i low) + d * weight i ≡ value now + low * weight i
+        → value (set now i low) + cond over (weight (i + 1)) 0 ≡ all + x * weight i
+    go false false = λ a b c. omega only (a, b, c)
+    go true false = λ a b c. omega only (a, b, c)
+    go false true = λ a b c. omega only (a, b, c, weight-suc i)
+    go true true = λ a b c. omega only (a, b, c, weight-suc i)
+
+-- One digit of a difference.
+pub subtract_step : (now : List ℕ) (i x low all taken : ℕ) {d : ℕ} (borrow under : Bool)
+    → get_elem? now i ≡ some d
+    → low + x + cond borrow 1 0 ≡ d + cond under (2 ^ 64) 0
+    → value now + taken ≡ all + cond borrow (weight i) 0
+    → value (set now i low) + (taken + x * weight i) ≡ all + cond under (weight (i + 1)) 0
+subtract_step now i x low all taken {d} borrow under read left so_far =
+    let (inside, is) = found now read in
+    let written : value (set now i low) + d * weight i ≡ value now + low * weight i =
+      ap (λ it. value (set now i low) + it * weight i) (sym is) ∙ value-set now i low inside in
+    go borrow under (ap (λ it. it * weight i) left) so_far written
+  where
+    go : (borrow under : Bool)
+        → (low + x + cond borrow 1 0) * weight i ≡ (d + cond under (2 ^ 64) 0) * weight i
+        → value now + taken ≡ all + cond borrow (weight i) 0
+        → value (set now i low) + d * weight i ≡ value now + low * weight i
+        → value (set now i low) + (taken + x * weight i) ≡ all + cond under (weight (i + 1)) 0
+    go false false = λ a b c. omega only (a, b, c)
+    go true false = λ a b c. omega only (a, b, c)
+    go false true = λ a b c. omega only (a, b, c, weight-suc i)
+    go true true = λ a b c. omega only (a, b, c, weight-suc i)
+
+-- ---- Goals
+
+pub adding-add_at-loop-i-init : needs.adding-add_at-loop-i-init-goal
+adding-add_at-loop-i-init known =
+    let none : value_below known.args.other.now 0 * weight known.args.at ≡ 0 =
+      ap (λ it. it * weight known.args.at) (value_below-zero known.args.other.now) ∙ omega only in
+    ((known.requires.are_digits.0, refl), omega only, omega only (none))
+
+pub adding-add_at-loop-i-preserved : needs.adding-add_at-loop-i-preserved-goal
+adding-add_at-loop-i-preserved known =
+    let (keeps, _, so_far) = known.loop-i.invariant in
+    let now = known.loop-i.digits in
+    let i = known.loop-i.i in
+    let at = known.args.at in
+    let next = known.i.is in
+    let (inside, is) = found known.args.other.now known.element-other.is in
+    (keeps_set keeps known.carrying_add-sum.range-field-0, omega only (next, inside),
+      rw next
+        (ap (λ k. value (set now (at + i) known.carrying_add-sum.result.0) + cond known.carrying_add-sum.result.1
+            (weight k) 0)
+            {x = at + (i + 1)} (omega only)
+          ∙ add_step now (at + i) _ _ _ known.loop-i.carry known.carrying_add-sum.result.1 known.element-digits.is
+              known.carrying_add-sum.ensures.value so_far
+          ∙ omega only (next_below known.args.other.now i at is)))
+
+-- Adding 1 to a digit, as `overflowing_add` says it.
+one_more : {d low : ℕ} {over : Bool} → d < 2 ^ 64 → low ≡ (d + 1) % 2 ^ 64 → over ≡ leb (2 ^ 64) (d + 1)
+    → low + cond over (2 ^ 64) 0 ≡ d + 0 + cond true 1 0
+one_more small is over = grind only (small, is, over)
+
+one_less : {d low : ℕ} {under : Bool} → d < 2 ^ 64
+    → low ≡ (d + 2 ^ 64 - 1) % 2 ^ 64 → under ≡ ltb d 1
+    → low + 0 + cond true 1 0 ≡ d + cond under (2 ^ 64) 0
+one_less small is below = grind only (small, is, below)
+
+pub adding-carry_on-loop-carry-preserved : needs.adding-carry_on-loop-carry-preserved-goal
+adding-carry_on-loop-carry-preserved known =
+    let (keeps, _, so_far) = known.loop-carry.invariant in
+    let now = known.loop-carry.digits in
+    let i = known.loop-carry.i in
+    let next = known.i.is in
+    let more = known.overflowing_add-sum in
+    let (inside, _) = found now known.element-digits.is in
+    let carried = ap (λ c. value now + cond c (weight i) 0) (sym known.if-carry.is) ∙ so_far in
+    (keeps_set keeps more.range-field-0, omega only (next, inside, keeps.1, length-set now i more.result.0),
+      rw next
+        (add_step now i 0 more.result.0 _ true more.result.1 known.element-digits.is
+            (one_more known.ranges-digits.value more.ensures.value more.ensures.overflow) carried
+          ∙ omega only))
+
+pub adding-subtract_at-loop-i-init : needs.adding-subtract_at-loop-i-init-goal
+adding-subtract_at-loop-i-init known =
+    let none : value_below known.args.other.now 0 * weight known.args.at ≡ 0 =
+      ap (λ it. it * weight known.args.at) (value_below-zero known.args.other.now) ∙ omega only in
+    ((known.requires.are_digits.0, refl), omega only, omega only (none))
+
+pub adding-subtract_at-loop-i-preserved : needs.adding-subtract_at-loop-i-preserved-goal
+adding-subtract_at-loop-i-preserved known =
+    let (keeps, _, so_far) = known.loop-i.invariant in
+    let now = known.loop-i.digits in
+    let i = known.loop-i.i in
+    let at = known.args.at in
+    let next = known.i.is in
+    let less = known.borrowing_sub-left in
+    let (inside, is) = found known.args.other.now known.element-other.is in
+    (keeps_set keeps less.range-field-0, omega only (next, inside),
+      rw next
+        (ap (λ it. value (set now (at + i) less.result.0) + it) (next_below known.args.other.now i at is)
+          ∙ subtract_step now (at + i) _ _ _ _ known.loop-i.borrow less.result.1 known.element-digits.is
+              less.ensures.value so_far
+          ∙ ap (λ k. value known.args.digits.old + cond less.result.1 (weight k) 0) {y = at + (i + 1)} (omega only)))
+
+pub adding-borrow_on-loop-borrow-preserved : needs.adding-borrow_on-loop-borrow-preserved-goal
+adding-borrow_on-loop-borrow-preserved known =
+    let (keeps, _, so_far) = known.loop-borrow.invariant in
+    let now = known.loop-borrow.digits in
+    let i = known.loop-borrow.i in
+    let next = known.i.is in
+    let less = known.overflowing_sub-left in
+    let (inside, _) = found now known.element-digits.is in
+    let borrowed =
+      so_far ∙ ap (λ c. value known.args.digits.old + cond c (weight i) 0) known.if-borrow.is in
+    (keeps_set keeps less.range-field-0, omega only (next, inside, keeps.1, length-set now i less.result.0),
+      rw next
+        (ap (λ it. value (set now i less.result.0) + it) (omega only)
+          ∙ subtract_step now i 0 less.result.0 _ _ true less.result.1 known.element-digits.is
+              (one_less known.ranges-digits.value less.ensures.value less.ensures.overflow) borrowed))

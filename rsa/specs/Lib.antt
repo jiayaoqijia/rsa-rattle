@@ -1,0 +1,276 @@
+-- Copyright 2026 The rsa-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- RSA signatures as RFC 8017 defines them, with the checks of the Rust crate `rsa`. A clause sees a `BoxedUint` as
+-- the natural number that it writes, and a list of bytes as a `List ℕ`. A public key is the triple of its modulus `n`,
+-- its exponent `e` and the width `w` of `n` in bits, a private key adds `d`.
+
+pub mod Lemmas
+pub from Rattle.digits.specs use AreDigits, IsTrimmed, IsWidth, Writes, highest_first, lowest_first, value
+from Rattle.sha256.specs use sha224, sha256
+from Rattle.sha512.specs use sha384, sha512
+from Rattle.rsa.types use
+    Decryption, Error, hash-Hash as Hash, InputNotHashed, Internal, InvalidArguments, InvalidExponent, InvalidModulus, InvalidPrime,
+    MessageTooLong, ModulusTooLarge, ModulusTooSmall, NprimesTooSmall, PublicExponentTooLarge, PublicExponentTooSmall,
+    Sha224, Sha256, Sha384, Sha512, Verification
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleGenerated.Prelude use bit_xor, Bool, Err, None, Ok, Option, Result, Some, false, true, ⊤, ◌&&◌, ◌||◌
+from native.Bool use eqb, leb, ltb
+
+from native.List use drop, get_or, length, replicate, take
+from std.Bool use cond
+from std.List use List, [], ◌++◌, ◌∷◌, reverse
+from std.Path use ◌≡◌
+
+-- ---- Numbers and bytes, RFC 8017 section 4
+
+-- The `len` lowest bytes of `x`, the lowest first.
+abbrev pub low_bytes : ℕ → ℕ → List ℕ
+low_bytes _ zero = []
+low_bytes x (suc len) = x % 256 ∷ low_bytes (x / 256) len
+
+-- I2OSP(x, len), but for a number that doesn't fit: then the bytes above `len` are dropped.
+abbrev pub i2osp : ℕ → ℕ → List ℕ
+i2osp x len = reverse (low_bytes x len)
+
+-- OS2IP
+abbrev pub os2ip : List ℕ → ℕ
+os2ip bytes = highest_first 256 bytes
+
+-- The length in bytes of a modulus of `w` bits, k in RFC 8017.
+abbrev pub octets : ℕ → ℕ
+octets w = (w + 7) / 8
+
+-- ---- Hashes
+
+abbrev pub hash : Hash → List ℕ → List ℕ
+hash Sha224 = sha224
+hash Sha256 = sha256
+hash Sha384 = sha384
+hash Sha512 = sha512
+
+abbrev pub hash_len : Hash → ℕ
+hash_len Sha224 = 28
+hash_len Sha256 = 32
+hash_len Sha384 = 48
+hash_len Sha512 = 64
+
+-- The DER of DigestInfo up to the digest, as in RFC 8017 section 9.2, note 1.
+abbrev pub digest_prefix : Hash → List ℕ
+digest_prefix Sha224 = [ 48, 45, 48, 13, 6, 9, 96, 134, 72, 1, 101, 3, 4, 2, 4, 5, 0, 4, 28 ]
+digest_prefix Sha256 = [ 48, 49, 48, 13, 6, 9, 96, 134, 72, 1, 101, 3, 4, 2, 1, 5, 0, 4, 32 ]
+digest_prefix Sha384 = [ 48, 65, 48, 13, 6, 9, 96, 134, 72, 1, 101, 3, 4, 2, 2, 5, 0, 4, 48 ]
+digest_prefix Sha512 = [ 48, 81, 48, 13, 6, 9, 96, 134, 72, 1, 101, 3, 4, 2, 3, 5, 0, 4, 64 ]
+
+-- ---- Lists of bytes
+
+-- Each byte xor the byte of the mask at its place, counted from `i`.
+abbrev pub xor_from : List ℕ → List ℕ → ℕ → List ℕ
+xor_from [] _ _ = []
+xor_from (a ∷ rest) mask i = bit_xor a (get_or mask i 0) ∷ xor_from rest mask (suc i)
+
+abbrev pub xor : List ℕ → List ℕ → List ℕ
+xor bytes mask = xor_from bytes mask 0
+
+-- Each is 0.
+abbrev pub all_zero : List ℕ → Bool
+all_zero [] = true
+all_zero (a ∷ rest) = eqb a 0 && all_zero rest
+
+-- How many zeros come first.
+abbrev pub zeros_first : List ℕ → ℕ
+zeros_first [] = 0
+zeros_first (a ∷ rest) = cond (eqb a 0) (suc (zeros_first rest)) 0
+
+-- The first byte keeps only its `8 - cleared` lowest bits.
+abbrev pub clear_top : List ℕ → ℕ → List ℕ
+clear_top [] _ = []
+clear_top (a ∷ rest) cleared = a % 2 ^ (8 - cleared) ∷ rest
+
+-- ---- MGF1, appendix B.2.1
+
+-- The hashes of the seed with the counters from `start`, `count` of them, one after the other.
+abbrev pub mgf_blocks : Hash → List ℕ → ℕ → ℕ → List ℕ
+mgf_blocks _ _ _ zero = []
+mgf_blocks h seed start (suc count) = hash h (seed ++ i2osp start 4) ++ mgf_blocks h seed (suc start) count
+
+abbrev pub mgf1 : Hash → List ℕ → ℕ → List ℕ
+mgf1 h seed len = take len (mgf_blocks h seed 0 ((len + hash_len h - 1) / hash_len h))
+
+-- ---- RSAVP1 and RSASP1, sections 5.2.1 and 5.2.2
+
+abbrev pub rsa : (x exponent n : ℕ) → ℕ
+rsa x exponent n = x ^ exponent % n
+
+-- ---- RSASSA-PKCS1-v1_5, section 8.2
+
+-- EM = 0x00 || 0x01 || PS || 0x00 || T, with T = prefix || hashed, in `k` bytes.
+abbrev pub pkcs1v15_em : (t : List ℕ) (k : ℕ) → List ℕ
+pkcs1v15_em t k = 0 ∷ 1 ∷ (replicate (k - length t - 3) 255 ++ 0 ∷ t)
+
+-- `hashed` doesn't have the length that the scheme asks for.
+abbrev pub not_hashed : Option ℕ → List ℕ → Bool
+not_hashed None _ = false
+not_hashed (Some len) hashed = cond (eqb (length hashed) len) false true
+
+-- Verification by section 8.2.2: the signature has `k` bytes, its number is below `n`, the encoding fits into `k`
+-- bytes, and the bytes of `s ^ e % n` are the encoding.
+abbrev pub Pkcs1v15Accepts : (n e w : ℕ) (t sig : List ℕ) → Type 0
+Pkcs1v15Accepts n e w t sig =
+    (length sig ≡ octets w) × (os2ip sig < n) × (length t + 11 ≤ octets w)
+    × (i2osp (rsa (os2ip sig) e n) (octets w) ≡ pkcs1v15_em t (octets w))
+
+-- RSASP1 with the check of the crate: the number of the encoding is below `n`, else `Decryption`, and the signature
+-- gives it back with `e`, else `Internal`. Then the `k` bytes of the signature.
+abbrev pub sign_number : (n e d w m : ℕ) → Result (List ℕ) Error
+sign_number n e d w m =
+    cond (ltb m n)
+        (cond (eqb (rsa (rsa m d n) e n) m) (Ok (i2osp (rsa m d n) (octets w))) (Err Internal))
+        (Err Decryption)
+
+-- Signing by section 8.2.1, or the error.
+abbrev pub pkcs1v15_sign : (n e d w : ℕ) (hash_len : Option ℕ) (t hashed : List ℕ) → Result (List ℕ) Error
+pkcs1v15_sign n e d w hash_len t hashed =
+    cond (not_hashed hash_len hashed) (Err InputNotHashed)
+    (cond (ltb (octets w) (length t + 11)) (Err MessageTooLong)
+    (sign_number n e d w (os2ip (pkcs1v15_em t (octets w)))))
+
+-- ---- RSASSA-PSS, sections 8.1 and 9.1
+
+-- emBits and emLen, for a modulus of `w` bits.
+abbrev pub em_bits : ℕ → ℕ
+em_bits w = w - 1
+
+abbrev pub em_len : ℕ → ℕ
+em_len w = (em_bits w + 7) / 8
+
+-- M' = 0x00 00 00 00 00 00 00 00 || mHash || salt, and its hash.
+abbrev pub pss_h : Hash → (m_hash salt : List ℕ) → List ℕ
+pss_h h m_hash salt = hash h (replicate 8 0 ++ m_hash ++ salt)
+
+-- EMSA-PSS-ENCODE, section 9.1.1, from step 3 on, for `em_len` bytes and `bits` bits.
+abbrev pub pss_em : Hash → (m_hash salt : List ℕ) (len bits : ℕ) → List ℕ
+pss_em h m_hash salt len bits =
+    clear_top
+        (xor (replicate (len - length salt - hash_len h - 2) 0 ++ 1 ∷ salt)
+             (mgf1 h (pss_h h m_hash salt) (len - hash_len h - 1)))
+        (8 * len - bits)
+    ++ pss_h h m_hash salt ++ [ 188 ]
+
+-- Signing by section 8.1.1 with a given salt, or the error.
+abbrev pub pss_sign : Hash → (n e d w : ℕ) (m_hash salt : List ℕ) → Result (List ℕ) Error
+pss_sign h n e d w m_hash salt =
+    cond (not_hashed (Some (hash_len h)) m_hash) (Err InputNotHashed)
+    (cond (ltb (em_len w) (hash_len h + length salt + 2)) (Err Internal)
+    (sign_number n e d w (os2ip (pss_em h m_hash salt (em_len w) (em_bits w)))))
+
+-- maskedDB and H of EM, the bytes before the last.
+abbrev pub masked_db : Hash → List ℕ → List ℕ
+masked_db h em = take (length em - hash_len h - 1) em
+
+abbrev pub em_h : Hash → List ℕ → List ℕ
+em_h h em = drop (length em - hash_len h - 1) (take (length em - 1) em)
+
+-- DB, after steps 7 to 9 of section 9.1.2.
+abbrev pub pss_db : Hash → List ℕ → ℕ → List ℕ
+pss_db h em bits =
+    clear_top (xor (masked_db h em) (mgf1 h (em_h h em) (length em - hash_len h - 1))) (8 * length em - bits)
+
+-- Where the salt begins in DB, by step 10: after zeros and a 1. With a salt length, the zeros are
+-- `length db - salt_len - 1`; without one, as many as there are.
+abbrev pub salt_start : List ℕ → Option ℕ → Option ℕ
+salt_start db (Some salt_len) =
+    cond (ltb salt_len (length db)) (cond (all_zero (take (length db - salt_len - 1) db) && eqb (get_or db (length db - salt_len - 1) 0) 1)
+        (Some (length db - salt_len)) None) None
+salt_start db None = cond (eqb (get_or db (zeros_first db) 0) 1) (Some (suc (zeros_first db))) None
+
+-- The salt from `start` on gives H again, by steps 11 to 14. There is no salt if step 10 failed.
+abbrev pub SaltMatches : Hash → (m_hash db em_h : List ℕ) → Option ℕ → Type 0
+SaltMatches _ _ _ _ None = ⊥
+SaltMatches h m_hash db hh (Some start) = pss_h h m_hash (drop start db) ≡ hh
+
+abbrev pub salt_or_zero : Option ℕ → ℕ
+salt_or_zero None = 0
+salt_or_zero (Some len) = len
+
+-- EMSA-PSS-VERIFY, section 9.1.2, from step 3 on, for the `bits` of EM.
+abbrev pub PssConsistent : Hash → (m_hash em : List ℕ) (bits : ℕ) (salt_len : Option ℕ) → Type 0
+PssConsistent h m_hash em bits salt_len =
+    (hash_len h + salt_or_zero salt_len + 2 ≤ length em)
+    × (get_or em (length em - 1) 0 ≡ 188)
+    × (get_or em 0 0 < 2 ^ (8 - (8 * length em - bits)))
+    × SaltMatches h m_hash (pss_db h em bits) (em_h h em) (salt_start (pss_db h em bits) salt_len)
+
+-- Verification by section 8.1.2: the signature has `k` bytes, its number `s` is below `n`, `s ^ e % n` fits into
+-- emLen bytes, and its bytes are consistent.
+abbrev pub PssAccepts : Hash → (n e w : ℕ) (m_hash sig : List ℕ) (salt_len : Option ℕ) → Type 0
+PssAccepts h n e w m_hash sig salt_len =
+    (length m_hash ≡ hash_len h) × (length sig ≡ octets w) × (os2ip sig < n)
+    × (rsa (os2ip sig) e n < 256 ^ em_len w)
+    × PssConsistent h m_hash (i2osp (rsa (os2ip sig) e n) (em_len w)) (em_bits w) salt_len
+
+-- ---- Keys
+
+-- The checks of `check_public` in the crate, in its order.
+abbrev pub check_public : (n e : ℕ) → Result ⊤ Error
+check_public n e =
+    cond (leb n e || eqb (n % 2) 0) (Err InvalidModulus)
+    (cond (eqb (e % 2) 0) (Err InvalidExponent)
+    (cond (ltb e 2) (Err PublicExponentTooSmall)
+    (cond (ltb (2 ^ 33 - 1) e) (Err PublicExponentTooLarge) (Ok tt))))
+
+-- `PublicKey::new_with_size_limits`, for a modulus of `w` bits. The numbers of the crate can't have 2^32 bits.
+abbrev pub public_key_check : (n e w min max : ℕ) → Result ⊤ Error
+public_key_check n e w min max =
+    cond (ltb max min) (Err InvalidArguments)
+    (cond (ltb w min) (Err ModulusTooSmall)
+    (cond (ltb max w || leb (2 ^ 32) w) (Err ModulusTooLarge) (check_public n e)))
+
+abbrev pub product : List ℕ → ℕ
+product [] = 1
+product (p ∷ rest) = p * product rest
+
+-- Each is odd and below 2 ^ bits.
+abbrev pub primes_fit : List ℕ → ℕ → Bool
+primes_fit [] _ = true
+primes_fit (p ∷ rest) bits = eqb (p % 2) 1 && ltb p (2 ^ bits) && primes_fit rest bits
+
+abbrev pub has : List ℕ → ℕ → Bool
+has [] _ = false
+has (p ∷ rest) q = eqb p q || has rest q
+
+-- One is below 2, or comes twice.
+abbrev pub bad_primes : List ℕ → Bool
+bad_primes [] = false
+bad_primes (p ∷ rest) = ltb p 2 || has rest p || bad_primes rest
+
+-- `de % (p - 1)` is 1 for each.
+abbrev pub inverts : ℕ → List ℕ → Bool
+inverts _ [] = true
+inverts de (p ∷ rest) = eqb (de % (p - 1)) 1 && inverts de rest
+
+abbrev pub and_then : Result ⊤ Error → Result ⊤ Error → Result ⊤ Error
+and_then (Ok _) next = next
+and_then (Err x) _ = Err x
+
+-- `PrivateKey::from_components`, for a modulus of `w` bits, with its checks in their order. The crate's `d` has to
+-- fit into the limbs of `n` first, and later be below `n`.
+abbrev pub private_key_check : (n e d w : ℕ) (primes : List ℕ) → Result ⊤ Error
+private_key_check n e d w primes =
+    cond (eqb (n % 2) 0) (Err InvalidModulus)
+    (cond (leb (2 ^ 32) w) (Err ModulusTooLarge)
+    (cond (leb (2 ^ (64 * ((w + 63) / 64))) d) (Err InvalidExponent)
+    (cond (ltb (length primes) 2) (Err NprimesTooSmall)
+    (cond (eqb (product primes) n)
+        (cond (primes_fit primes (cond (ltb 2 (length primes)) w ((w + 1) / 2)))
+            (and_then (check_public n e)
+            (cond (leb n d) (Err InvalidExponent)
+            (cond (bad_primes primes) (Err InvalidPrime)
+            (cond (inverts (d * e) primes) (Ok tt) (Err InvalidExponent)))))
+            (Err InvalidPrime))
+        (Err InvalidModulus)))))
+
+-- Whether it is `Ok`, and which error.
+abbrev pub forget : {A : Type 0} → Result A Error → Result ⊤ Error
+forget (Ok _) = Ok tt
+forget (Err x) = Err x

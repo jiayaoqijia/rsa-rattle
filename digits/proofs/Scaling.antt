@@ -1,0 +1,158 @@
+-- Copyright 2026 The num-bigint-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Products with one digit, and shifts.
+from RattleGenerated.Prelude use ThisTarget
+mod Scaling {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.digits.crate.needs {𝓁} as needs
+from Rattle.digits.crate.proofs.Steps use down_done, down_step, shifted_down, shifted_up, up_step
+from Rattle.digits.specs use AreDigits, Keeps, value, value_below, weight
+from Rattle.digits.specs.Lemmas.Values use
+    digits_append, digits_one, found, keeps_set, value-append, value-one, value_below-zero, weight-zero
+from native.Bits use two-pow-pos
+from native.List use length, length-set
+from native.Nat use mod-lt
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- A loop that goes up starts with nothing done, and ends with everything done.
+pub up_starts : (digits : List ℕ) (factor term : ℕ)
+    → value_below digits 0 + term * weight 0 + value digits * factor
+      ≡ value digits * factor + value_below digits 0 * factor + term
+up_starts digits factor term =
+    let none = value_below-zero digits in
+    omega only (none, ap (λ it. it * factor) none, ap (λ it. term * it) weight-zero)
+
+pub up_ends : (now : List ℕ) (i carry factor all : ℕ)
+    → length now ≤ i → i ≤ length now
+    → value_below now i + carry * weight i + value now * factor ≡ all + value_below now i * factor
+    → value now + carry * weight (length now) ≡ all
+up_ends now i carry factor all past within so_far =
+    let end : i ≡ length now = omega only (past, within) in
+    omega only (subst
+      (λ k. value_below now k + carry * weight k + value now * factor ≡ all + value_below now k * factor)
+      end so_far)
+
+pub scaling-multiply_add_within-loop-i-init : needs.scaling-multiply_add_within-loop-i-init-goal
+scaling-multiply_add_within-loop-i-init known =
+    ((known.requires, refl), omega only, up_starts known.args.digits.old known.args.factor known.args.term)
+
+pub scaling-multiply_add_within-loop-i-preserved : needs.scaling-multiply_add_within-loop-i-preserved-goal
+scaling-multiply_add_within-loop-i-preserved known =
+    let (keeps, _, so_far) = known.loop-i.invariant in
+    let now = known.loop-i.digits in
+    let made = known.carrying_mul-low in
+    let (inside, is) = found now known.element-digits.is in
+    let next = known.i.is in
+    (keeps_set keeps made.range-field-0, omega only (next, inside, length-set now known.loop-i.i made.result.0),
+      rw next
+        (up_step now known.loop-i.i _ made.result.0 made.result.1 known.loop-i.carry known.args.factor
+            (value known.args.digits.old * known.args.factor + known.args.term)
+            inside is made.ensures.value (omega only so_far) ∙ omega only))
+
+pub scaling-multiply_add_within-returns-clause-unnamed-2 :
+    needs.scaling-multiply_add_within-returns-clause-unnamed-2-goal
+scaling-multiply_add_within-returns-clause-unnamed-2 known =
+    let (keeps, within, so_far) = known.loop-i.invariant in
+    let ended = up_ends known.loop-i.digits known.loop-i.i known.loop-i.carry known.args.factor
+      (value known.args.digits.old * known.args.factor + known.args.term)
+      (omega only (known.loop-i-test.is, known.len.ensures.value)) within (omega only (so_far)) in
+    subst (λ now. value now + known.loop-i.carry * weight (length known.args.digits.old)
+        ≡ value known.args.digits.old * known.args.factor + known.args.term) (sym known.end-digits)
+      (subst (λ n. value known.loop-i.digits + known.loop-i.carry * weight n
+        ≡ value known.args.digits.old * known.args.factor + known.args.term) keeps.1 ended)
+
+pub scaling-shift_up-loop-i-init : needs.scaling-shift_up-loop-i-init-goal
+scaling-shift_up-loop-i-init known =
+    ((known.requires.are_digits, refl), omega only, two-pow-pos known.args.bits,
+      up_starts known.args.digits.old (2 ^ known.args.bits) 0 ∙ omega only)
+
+pub scaling-shift_up-loop-i-preserved : needs.scaling-shift_up-loop-i-preserved-goal
+scaling-shift_up-loop-i-preserved known =
+    let (keeps, _, fits, so_far) = known.loop-i.invariant in
+    let now = known.loop-i.digits in
+    let i = known.loop-i.i in
+    let d = known.element-digits.value in
+    let (made, less, small) =
+      shifted_up d known.args.bits known.loop-i.carry known.ranges-digit.digit known.requires.unnamed-2 fits in
+    let (inside, is) = found now known.element-digits.is in
+    let next = known.i.is in
+    rw (next, known.carry.is)
+      (keeps_set keeps small, omega only (inside, length-set now i _), less,
+        up_step now i d _ _ known.loop-i.carry (2 ^ known.args.bits) (value known.args.digits.old * 2 ^ known.args.bits)
+            inside is made so_far)
+
+pub scaling-shift_down-loop-i-preserved : needs.scaling-shift_down-loop-i-preserved-goal
+scaling-shift_down-loop-i-preserved known =
+    let (rest, keeps, within, fits, above, so_far) = known.loop-i.invariant in
+    let now = known.loop-i.digits in
+    let i = known.i.result in
+    let d = known.element-digits.value in
+    let bits = known.args.bits in
+    let (made, small, left) = shifted_down d bits rest known.ranges-digit.digit known.requires.unnamed-2 fits in
+    let (inside, is) = found now known.element-digits.is in
+    let here : known.loop-i.i ≡ i + 1 = omega only (known.i.is, known.loop-i-test.is) in
+    rw above
+      (d % 2 ^ bits, keeps_set keeps small, omega only (inside, length-set now i _), mod-lt d (two-pow-pos bits),
+        known.above.is ∙ left,
+        down_step now i d _ _ rest (2 ^ bits) (value known.args.digits.old) inside is made
+          (subst (λ k. value now * 2 ^ bits + rest * weight k + value_below now k
+              ≡ value known.args.digits.old + value_below now k * 2 ^ bits) here so_far))
+
+pub scaling-shift_down-returns-clause-unnamed-2 : needs.scaling-shift_down-returns-clause-unnamed-2-goal
+scaling-shift_down-returns-clause-unnamed-2 known =
+    let (rest, _, _, fits, _, so_far) = known.loop-i.invariant in
+    let now = known.loop-i.digits in
+    let zero : known.loop-i.i ≡ 0 = omega only (known.loop-i-test.is) in
+    ap value known.end-digits
+    ∙ (down_done now rest (2 ^ known.args.bits) (value known.args.digits.old)
+        (subst (λ k. value now * 2 ^ known.args.bits + rest * weight k + value_below now k
+            ≡ value known.args.digits.old + value_below now k * 2 ^ known.args.bits) zero so_far) fits).0
+
+-- What is carried out becomes the top digit.
+grown : {old made new : List ℕ} {carry all : ℕ}
+    → Keeps old made
+    → carry < 2 ^ 64
+    → value made + carry * weight (length old) ≡ all
+    → new ≡ made ++ [ carry ]
+    → AreDigits new × (value new ≡ all)
+grown {old} {made} {new} {carry} {all} (fit, same) small is shape =
+    (subst AreDigits (sym shape) (digits_append fit (digits_one small)),
+      ap value shape ∙ value-append made [ carry ]
+      ∙ ap (λ n. value made + value [ carry ] * weight n) same
+      ∙ ap (λ it. value made + it * weight (length old)) (value-one carry)
+      ∙ is)
+
+multiplied : (known : needs.scaling-multiply_add-known-3)
+    → AreDigits known.args.digits.new
+      × (value known.args.digits.new ≡ value known.args.digits.old * known.args.factor + known.args.term)
+multiplied known =
+    let within = known.multiply_add_within-carry in
+    let before = known.deref_mut.ensures.before in
+    let after = known.deref_mut.ensures.after in
+    let all = value known.args.digits.old * known.args.factor + known.args.term in
+    let keeps : Keeps known.args.digits.old known.borrow-deref_mut.new =
+      subst (λ new. Keeps known.args.digits.old new) after
+        (subst (λ old. Keeps old known.deref_mut.result.new) before within.ensures.keeps) in
+    let is : value known.borrow-deref_mut.new + within.result * weight (length known.args.digits.old) ≡ all =
+      subst (λ new. value new + within.result * weight (length known.args.digits.old) ≡ all) after
+        (subst (λ old. value known.deref_mut.result.new + within.result * weight (length old)
+              ≡ value old * known.args.factor + known.args.term) before within.ensures.unnamed-2) in
+    elim known.if-carry-gt0.branch [
+      inl way ↦ grown {old = known.args.digits.old} keeps within.range is way.push.ensures.value
+    | inr way ↦
+        let none : within.result ≡ 0 = omega only (way.if-carry-gt0.is) in
+        let end = sym way.end-digits in
+        (subst AreDigits end keeps.0,
+          subst (λ new. value new ≡ all) end
+            (omega only (is, ap (λ it. it * weight (length known.args.digits.old)) none)))
+    ]
+
+pub scaling-multiply_add-returns-clause-are_digits : needs.scaling-multiply_add-returns-clause-are_digits-goal
+scaling-multiply_add-returns-clause-are_digits known = (multiplied known).0
+
+pub scaling-multiply_add-returns-clause-unnamed-2 : needs.scaling-multiply_add-returns-clause-unnamed-2-goal
+scaling-multiply_add-returns-clause-unnamed-2 known = (multiplied known).1

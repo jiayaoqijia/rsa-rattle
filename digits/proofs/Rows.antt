@@ -1,0 +1,102 @@
+-- Copyright 2026 The num-bigint-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Products: the rows of long multiplication.
+from RattleGenerated.Prelude use ThisTarget
+mod Rows {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+use Rattle.digits.crate.needs {𝓁} as needs
+from Rattle.digits.specs use AreDigits, Keeps, value, value_below, weight
+from Rattle.digits.specs.Lemmas.Values use
+    all_zeros, found, keeps_set, next_below, set_below, value_below-suc, value_below-zero, weight-suc
+from native.List use get_or, get_or-set-ne, get_or-set_same, length, set
+from std.List use List
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- The digit `k` is written: what the digits to `k` and that one hold now.
+pub written_below : (now : List ℕ) (k x : ℕ) → k < length now
+    → value_below (set now k x) (k + 1) ≡ value_below now k + x * weight k
+written_below now k x inside =
+    value_below-suc (set now k x) k
+    ∙ ap (λ it. it + get_or (set now k x) k 0 * weight k) (set_below now k x inside k (omega only))
+    ∙ ap (λ it. value_below now k + it * weight k) (get_or-set_same now k x 0 inside)
+
+pub multiplying-add_product-loop-i-init : needs.multiplying-add_product-loop-i-init-goal
+multiplying-add_product-loop-i-init known =
+    let none : value_below known.args.x.now 0 * known.args.y * weight known.args.at ≡ 0 =
+      ap (λ it. it * known.args.y * weight known.args.at) (value_below-zero known.args.x.now) ∙ omega only in
+    (((known.requires.are_digits.0, refl), λ _ _. refl), omega only, omega only (none))
+
+pub multiplying-add_product-loop-i-preserved : needs.multiplying-add_product-loop-i-preserved-goal
+multiplying-add_product-loop-i-preserved known =
+    let ((keeps, others), _, so_far) = known.loop-i.invariant in
+    let now = known.loop-i.digits in
+    let old = known.args.digits.old in
+    let at = known.args.at in
+    let i = known.loop-i.i in
+    let y = known.args.y in
+    let made = known.carrying_mul_add-low in
+    let low = made.result.0 in
+    let high = made.result.1 in
+    let (here, was) = found now known.element-digits.is in
+    let (inside, is) = found known.args.x.now known.element-x.is in
+    let next = known.i.is in
+    let was_old : get_or old (at + i) 0 ≡ known.element-digits.value = sym (others (at + i) (inr (omega only))) ∙ was in
+    let more = ap (λ it. it * y) (next_below known.args.x.now i at is) in
+    let step : value_below (set now (at + i) low) (at + i + 1) + high * weight (at + i + 1)
+        ≡ value_below old (at + i + 1) + value_below known.args.x.now (i + 1) * y * weight at =
+      rw (written_below now (at + i) low here, weight-suc (at + i), value_below-suc old (at + i), was_old)
+        (omega only (so_far, more, ap (λ it. it * weight (at + i)) made.ensures.value)) in
+    ((keeps_set keeps made.range-field-0,
+        λ j apart.
+          get_or-set-ne now (at + i) j low 0 (elim apart [
+              inl before ↦ λ same. omega only (same, before)
+            | inr after ↦ λ same. omega only (same, after, next)
+            ])
+          ∙ others j (elim apart [ inl before ↦ inl before | inr after ↦ inr (omega only (after, next)) ])),
+      omega only (next, inside),
+      subst (λ k. value_below (set now (at + i) low) k + high * weight k
+          ≡ value_below old k + value_below known.args.x.now known.i.result * y * weight at)
+        {x = at + i + 1} {y = at + known.i.result} (omega only (next))
+        (step ∙ ap (λ k. value_below old (at + i + 1) + value_below known.args.x.now k * y * weight at) (sym next)))
+
+pub multiplying-multiply_rows-loop-i-init : needs.multiplying-multiply_rows-loop-i-init-goal
+multiplying-multiply_rows-loop-i-init known =
+    let fit : AreDigits known.args.out.old = λ i. omega only (known.requires.zeros i) in
+    ((fit, refl), omega only, (λ j _. known.requires.zeros j),
+      all_zeros known.args.out.old (0 + length known.args.x.now) known.requires.zeros
+        ∙ omega only (ap (λ it. value known.args.x.now * it) (value_below-zero known.args.y.now)))
+
+pub multiplying-multiply_rows-loop-i-preserved : needs.multiplying-multiply_rows-loop-i-preserved-goal
+multiplying-multiply_rows-loop-i-preserved known =
+    let (keeps, _, zeros, so_far) = known.loop-i.invariant in
+    let i = known.loop-i.i in
+    let x = known.args.x.now in
+    let y = known.args.y.now in
+    let new = known.borrow-add_product.new in
+    let carry = known.add_product-carry.result in
+    let ((kept, same), others) = known.add_product-carry.ensures.stays in
+    let sum = known.add_product-carry.ensures.unnamed-2 in
+    let (inside, is) = found y known.element-y.is in
+    let (here, _) = found new known.element-out.is in
+    let next = known.i.is in
+    let at : i + known.len-2.result ≡ i + length x = omega only (known.len-2.ensures.value) in
+    let top : i + length x < length new = omega only (here, at) in
+    let more = next_below y i 0 is in
+    let total : value_below (set new (i + length x) carry) (i + length x + 1) ≡ value x * value_below y (i + 1) =
+      written_below new (i + length x) carry top ∙ sum
+      ∙ omega only (so_far,
+        ap (λ it. value x * it) (value_below-suc y i ∙ ap (λ it. value_below y i + it * weight i) is)) in
+    subst (λ k. Keeps known.args.out.old (set new k carry)
+        × (known.i.result ≤ length y)
+        × ((j : ℕ) → known.i.result + length x ≤ j → get_or (set new k carry) j 0 ≡ 0)
+        × (value_below (set new k carry) (known.i.result + length x) ≡ value x * value_below y known.i.result))
+      (sym at)
+      (keeps_set (kept, same ∙ keeps.1) known.add_product-carry.range, omega only (next, inside),
+        (λ j above.
+          get_or-set-ne new (i + length x) j carry 0 (λ same. omega only (same, above, next))
+          ∙ others j (inr (omega only (above, next))) ∙ zeros j (omega only (above, next))),
+        subst (λ k. value_below (set new (i + length x) carry) (k + length x) ≡ value x * value_below y k) (sym next)
+          (ap (value_below (set new (i + length x) carry)) {y = i + length x + 1} (omega only) ∙ total))

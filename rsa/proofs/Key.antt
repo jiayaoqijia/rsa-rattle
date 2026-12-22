@@ -1,0 +1,265 @@
+-- Copyright 2026 The rsa-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Keys and their checks.
+from RattleGenerated.Prelude use ThisTarget
+mod Key {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.rsa.crate.needs {𝓁} as needs
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_clones
+from Rattle.digits.specs use AreDigits, IsWidth, value
+from Rattle.digits.specs.Lemmas.Values use value_fits, weight_in_bits
+use Rattle.rsa.specs as specs
+from Rattle.rsa.specs use bad_primes, has, inverts, primes_fit, product
+from Rattle.rsa.specs.Lemmas.Widths use octets_fit, width_above, width_fits, width_of_fit, width_unique
+from RattleGenerated.Prelude use inl, inr, ◌&&◌, ◌||◌
+from native.Bool use eqb, leb, ltb
+from native.Nat use mod-lt
+from native.List use drop, elements, get_or, length, lengths
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- With no bad prime, each is at least 2.
+pub not_bad : (ps : List ℕ) → bad_primes ps ≡ false → (i : ℕ) → i < length ps → 2 ≤ get_or ps i 0
+unfolding length get_or
+not_bad [] _ i inside = absurd (omega only (inside))
+not_bad (p ∷ ps) none zero _ = grind only (none)
+not_bad (p ∷ ps) none (suc i) inside = not_bad ps (grind only (none)) i (omega only (inside))
+
+pub key-impl-PrivateKey-from_components-returns-then-not-is_odd : needs.key-impl-PrivateKey-from_components-returns-then-not-is_odd-goal
+key-impl-PrivateKey-from_components-returns-then-not-is_odd known w width =
+    grind (known.is_odd.ensures.value, known.if-not-is_odd.is)
+
+pub key-impl-PrivateKey-from_components-returns-then-bits : needs.key-impl-PrivateKey-from_components-returns-then-bits-goal
+key-impl-PrivateKey-from_components-returns-then-bits known w width =
+    let same : w ≡ known.bits-bits.result = width_unique width known.bits-bits.ensures.value in
+    grind (known.is_odd.ensures.value, known.if-not-is_odd.is, known.if-bits.is, same)
+
+pub key-impl-PrivateKey-from_components-returns-then-bits-bits : needs.key-impl-PrivateKey-from_components-returns-then-bits-bits-goal
+key-impl-PrivateKey-from_components-returns-then-bits-bits known w width =
+    let same : w ≡ known.bits-bits.result = width_unique width known.bits-bits.ensures.value in
+    let big : 2 ^ (64 * ((known.bits-bits.result + 63) / 64)) ≤ known.args.d =
+      width_above known.bits.ensures.value _ known.if-bits-bits.is in
+    grind (known.is_odd.ensures.value, known.if-not-is_odd.is, known.if-bits.is, big, same)
+
+pub key-impl-PrivateKey-from_components-returns-then-len-lt2 : needs.key-impl-PrivateKey-from_components-returns-then-len-lt2-goal
+key-impl-PrivateKey-from_components-returns-then-len-lt2 known w width =
+    let same : w ≡ known.bits-bits.result = width_unique width known.bits-bits.ensures.value in
+    let small : known.args.d < 2 ^ (64 * ((known.bits-bits.result + 63) / 64)) =
+      width_fits known.bits.ensures.value _ known.if-bits-bits.is in
+    grind (known.is_odd.ensures.value, known.if-not-is_odd.is, known.if-bits.is, small, known.len.ensures.value, known.if-len-lt2.is, same)
+
+pub key-impl-PrivateKey-from_components-returns-then-not-equals : needs.key-impl-PrivateKey-from_components-returns-then-not-equals-goal
+key-impl-PrivateKey-from_components-returns-then-not-equals known w width =
+    let same : w ≡ known.bits-bits.result = width_unique width known.bits-bits.ensures.value in
+    let small : known.args.d < 2 ^ (64 * ((known.bits-bits.result + 63) / 64)) =
+      width_fits known.bits.ensures.value _ known.if-bits-bits.is in
+    grind (known.is_odd.ensures.value, known.if-not-is_odd.is, known.if-bits.is, small, known.len.ensures.value, known.if-len-lt2.is, known.deref.ensures.value, known.product.ensures.value, known.equals.ensures.value, known.if-not-equals.is, same)
+
+pub key-impl-PrivateKey-from_components-returns-then-not-primes_fit : needs.key-impl-PrivateKey-from_components-returns-then-not-primes_fit-goal
+key-impl-PrivateKey-from_components-returns-then-not-primes_fit known w width =
+    let same : w ≡ known.bits-bits.result = width_unique width known.bits-bits.ensures.value in
+    let small : known.args.d < 2 ^ (64 * ((known.bits-bits.result + 63) / 64)) =
+      width_fits known.bits.ensures.value _ known.if-bits-bits.is in
+    let prime_bits_is : known.if-len-gt2.prime_bits ≡ cond (ltb 2 known.len-2.result) known.bits-bits.result ((known.bits-bits.result + 1) / 2) =
+      elim known.if-len-gt2.branch [
+        inl way ↦ grind (way.prime_bits-is, way.if-len-gt2.is)
+      | inr way ↦ grind (way.prime_bits-is, way.prime_bits.is, way.if-len-gt2.is)
+      ] in
+    grind (known.is_odd.ensures.value, known.if-not-is_odd.is, known.if-bits.is, small, known.len.ensures.value, known.if-len-lt2.is, known.deref.ensures.value, known.product.ensures.value, known.equals.ensures.value, known.if-not-equals.is, known.len-2.ensures.value, prime_bits_is, known.deref-2.ensures.value, known.primes_fit.ensures.value, known.if-not-primes_fit.is, same)
+
+pub key-impl-PrivateKey-from_components-returns-in_err-check_public : needs.key-impl-PrivateKey-from_components-returns-in_err-check_public-goal
+key-impl-PrivateKey-from_components-returns-in_err-check_public known w width =
+    let same : w ≡ known.bits-bits.result = width_unique width known.bits-bits.ensures.value in
+    let small : known.args.d < 2 ^ (64 * ((known.bits-bits.result + 63) / 64)) =
+      width_fits known.bits.ensures.value _ known.if-bits-bits.is in
+    let prime_bits_is : known.if-len-gt2.prime_bits ≡ cond (ltb 2 known.len-2.result) known.bits-bits.result ((known.bits-bits.result + 1) / 2) =
+      elim known.if-len-gt2.branch [
+        inl way ↦ grind (way.prime_bits-is, way.if-len-gt2.is)
+      | inr way ↦ grind (way.prime_bits-is, way.prime_bits.is, way.if-len-gt2.is)
+      ] in
+    grind (known.is_odd.ensures.value, known.if-not-is_odd.is, known.if-bits.is, small, known.len.ensures.value, known.if-len-lt2.is, known.deref.ensures.value, known.product.ensures.value, known.equals.ensures.value, known.if-not-equals.is, known.len-2.ensures.value, prime_bits_is, known.deref-2.ensures.value, known.primes_fit.ensures.value, known.if-not-primes_fit.is, known.check_public.ensures.value, known.in_err-check_public.is, same)
+
+pub key-impl-PrivateKey-from_components-returns-then-not-less_than : needs.key-impl-PrivateKey-from_components-returns-then-not-less_than-goal
+key-impl-PrivateKey-from_components-returns-then-not-less_than known w width =
+    let same : w ≡ known.bits-bits.result = width_unique width known.bits-bits.ensures.value in
+    let small : known.args.d < 2 ^ (64 * ((known.bits-bits.result + 63) / 64)) =
+      width_fits known.bits.ensures.value _ known.if-bits-bits.is in
+    let prime_bits_is : known.if-len-gt2.prime_bits ≡ cond (ltb 2 known.len-2.result) known.bits-bits.result ((known.bits-bits.result + 1) / 2) =
+      elim known.if-len-gt2.branch [
+        inl way ↦ grind (way.prime_bits-is, way.if-len-gt2.is)
+      | inr way ↦ grind (way.prime_bits-is, way.prime_bits.is, way.if-len-gt2.is)
+      ] in
+    grind (known.is_odd.ensures.value, known.if-not-is_odd.is, known.if-bits.is, small, known.len.ensures.value, known.if-len-lt2.is, known.deref.ensures.value, known.product.ensures.value, known.equals.ensures.value, known.if-not-equals.is, known.len-2.ensures.value, prime_bits_is, known.deref-2.ensures.value, known.primes_fit.ensures.value, known.if-not-primes_fit.is, known.check_public.ensures.value, known.in_ok-check_public.is, known.less_than.ensures.value, known.if-not-less_than.is, same)
+
+pub key-impl-PrivateKey-from_components-returns-then-bad_primes : needs.key-impl-PrivateKey-from_components-returns-then-bad_primes-goal
+key-impl-PrivateKey-from_components-returns-then-bad_primes known w width =
+    let same : w ≡ known.bits-bits.result = width_unique width known.bits-bits.ensures.value in
+    let small : known.args.d < 2 ^ (64 * ((known.bits-bits.result + 63) / 64)) =
+      width_fits known.bits.ensures.value _ known.if-bits-bits.is in
+    let prime_bits_is : known.if-len-gt2.prime_bits ≡ cond (ltb 2 known.len-2.result) known.bits-bits.result ((known.bits-bits.result + 1) / 2) =
+      elim known.if-len-gt2.branch [
+        inl way ↦ grind (way.prime_bits-is, way.if-len-gt2.is)
+      | inr way ↦ grind (way.prime_bits-is, way.prime_bits.is, way.if-len-gt2.is)
+      ] in
+    grind (known.is_odd.ensures.value, known.if-not-is_odd.is, known.if-bits.is, small, known.len.ensures.value, known.if-len-lt2.is, known.deref.ensures.value, known.product.ensures.value, known.equals.ensures.value, known.if-not-equals.is, known.len-2.ensures.value, prime_bits_is, known.deref-2.ensures.value, known.primes_fit.ensures.value, known.if-not-primes_fit.is, known.check_public.ensures.value, known.in_ok-check_public.is, known.less_than.ensures.value, known.if-not-less_than.is, known.deref-3.ensures.value, known.bad_primes.ensures.value, known.if-bad_primes.is, same)
+
+pub key-impl-PrivateKey-from_components-returns-then-not-inverts : needs.key-impl-PrivateKey-from_components-returns-then-not-inverts-goal
+key-impl-PrivateKey-from_components-returns-then-not-inverts known w width =
+    let same : w ≡ known.bits-bits.result = width_unique width known.bits-bits.ensures.value in
+    let small : known.args.d < 2 ^ (64 * ((known.bits-bits.result + 63) / 64)) =
+      width_fits known.bits.ensures.value _ known.if-bits-bits.is in
+    let prime_bits_is : known.if-len-gt2.prime_bits ≡ cond (ltb 2 known.len-2.result) known.bits-bits.result ((known.bits-bits.result + 1) / 2) =
+      elim known.if-len-gt2.branch [
+        inl way ↦ grind (way.prime_bits-is, way.if-len-gt2.is)
+      | inr way ↦ grind (way.prime_bits-is, way.prime_bits.is, way.if-len-gt2.is)
+      ] in
+    grind (known.is_odd.ensures.value, known.if-not-is_odd.is, known.if-bits.is, small, known.len.ensures.value, known.if-len-lt2.is, known.deref.ensures.value, known.product.ensures.value, known.equals.ensures.value, known.if-not-equals.is, known.len-2.ensures.value, prime_bits_is, known.deref-2.ensures.value, known.primes_fit.ensures.value, known.if-not-primes_fit.is, known.check_public.ensures.value, known.in_ok-check_public.is, known.less_than.ensures.value, known.if-not-less_than.is, known.deref-3.ensures.value, known.bad_primes.ensures.value, known.if-bad_primes.is, known.times.ensures.value, known.deref-4.ensures.value, known.inverts.ensures.value, known.if-not-inverts.is, same)
+
+pub key-impl-PrivateKey-from_components-returns : needs.key-impl-PrivateKey-from_components-returns-goal
+key-impl-PrivateKey-from_components-returns known w width =
+    let same : w ≡ known.bits-bits.result = width_unique width known.bits-bits.ensures.value in
+    let small : known.args.d < 2 ^ (64 * ((known.bits-bits.result + 63) / 64)) =
+      width_fits known.bits.ensures.value _ known.if-bits-bits.is in
+    let prime_bits_is : known.if-len-gt2.prime_bits ≡ cond (ltb 2 known.len-2.result) known.bits-bits.result ((known.bits-bits.result + 1) / 2) =
+      elim known.if-len-gt2.branch [
+        inl way ↦ grind (way.prime_bits-is, way.if-len-gt2.is)
+      | inr way ↦ grind (way.prime_bits-is, way.prime_bits.is, way.if-len-gt2.is)
+      ] in
+    grind (known.is_odd.ensures.value, known.if-not-is_odd.is, known.if-bits.is, small, known.len.ensures.value, known.if-len-lt2.is, known.deref.ensures.value, known.product.ensures.value, known.equals.ensures.value, known.if-not-equals.is, known.len-2.ensures.value, prime_bits_is, known.deref-2.ensures.value, known.primes_fit.ensures.value, known.if-not-primes_fit.is, known.check_public.ensures.value, known.in_ok-check_public.is, known.less_than.ensures.value, known.if-not-less_than.is, known.deref-3.ensures.value, known.bad_primes.ensures.value, known.if-bad_primes.is, known.times.ensures.value, known.deref-4.ensures.value, known.inverts.ensures.value, known.if-not-inverts.is, same)
+
+pub key-impl-PrivateKey-from_components-inverts-requires : needs.key-impl-PrivateKey-from_components-inverts-requires-goal
+key-impl-PrivateKey-from_components-inverts-requires known =
+    let none : bad_primes known.deref-4.result.now ≡ false =
+      grind (known.deref-3.ensures.value, known.deref-4.ensures.value, known.bad_primes.ensures.value, known.if-bad_primes.is) in
+    not_bad known.deref-4.result.now none
+
+pub key-impl-PublicKey-new_with_size_limits-returns-then-bits-min : needs.key-impl-PublicKey-new_with_size_limits-returns-then-bits-min-goal
+key-impl-PublicKey-new_with_size_limits-returns-then-bits-min known w width =
+    let same : w ≡ known.bits-bits.result = width_unique width known.bits-bits.ensures.value in
+    grind (same, known.if-max-min.is, known.if-bits-min.is)
+
+pub key-impl-PublicKey-new_with_size_limits-returns-then-bits : needs.key-impl-PublicKey-new_with_size_limits-returns-then-bits-goal
+key-impl-PublicKey-new_with_size_limits-returns-then-bits known w width =
+    let same : w ≡ known.bits-bits.result = width_unique width known.bits-bits.ensures.value in
+    elim known.after-if-bits-max-2.branch [
+      inl way ↦ grind (same, known.if-max-min.is, known.if-bits-min.is, way.if-bits-max.is)
+    | inr way ↦ grind (same, known.if-max-min.is, known.if-bits-min.is, way.if-bits-max.is, way.if-bits.is)
+    ]
+
+pub key-impl-PublicKey-new_with_size_limits-returns-in_err-check_public :
+    needs.key-impl-PublicKey-new_with_size_limits-returns-in_err-check_public-goal
+key-impl-PublicKey-new_with_size_limits-returns-in_err-check_public known w width =
+    let same : w ≡ known.bits-bits.result = width_unique width known.bits-bits.ensures.value in
+    grind (same, known.if-max-min.is, known.if-bits-min.is, known.if-bits-max.is, known.if-bits.is,
+      known.check_public.ensures.value, known.in_err-check_public.is)
+
+pub key-impl-PublicKey-new_with_size_limits-returns : needs.key-impl-PublicKey-new_with_size_limits-returns-goal
+key-impl-PublicKey-new_with_size_limits-returns known w width =
+    let same : w ≡ known.bits-bits.result = width_unique width known.bits-bits.ensures.value in
+    grind (same, known.if-max-min.is, known.if-bits-min.is, known.if-bits-max.is, known.if-bits.is,
+      known.check_public.ensures.value, known.in_ok-check_public.is)
+
+pub key-primes_fit-loop-p-preserved : needs.key-primes_fit-loop-p-preserved-goal
+key-primes_fit-loop-p-preserved known =
+    let fits = width_fits known.bits.ensures.value known.args.bits known.if-bits-bits.is in
+    grind (auto, known.loop-p.invariant, known.next.ensures.value, known.in-Some.is, known.is_odd.ensures.value,
+      known.if-not-is_odd.is, fits)
+
+pub key-primes_fit-returns-then-bits-bits : needs.key-primes_fit-returns-then-bits-bits-goal
+key-primes_fit-returns-then-bits-bits known =
+    elim known.after-if-not-is_odd-2.branch [
+      inl way ↦ grind (auto, known.loop-p.invariant, known.next.ensures.value, known.in-Some.is,
+        known.is_odd.ensures.value, way.if-not-is_odd.is)
+    | inr way ↦
+        let big = width_above way.bits.ensures.value known.args.bits way.if-bits-bits.is in
+        grind (auto, known.loop-p.invariant, known.next.ensures.value, known.in-Some.is, big)
+    ]
+
+pub key-bad_primes-loop-i-preserved : needs.key-bad_primes-loop-i-preserved-goal
+key-bad_primes-loop-i-preserved known =
+    let i = known.loop-i.i in
+    let primes = known.args.primes.now in
+    let (shorter, two, whole) = known.loop-i.invariant in
+    let next : drop i primes ≡ known.element-primes.value ∷ drop (i + 1) primes =
+      drop_next primes i known.element-primes.is in
+    (omega only (known.loop-i-test.is, known.len.ensures.value, known.i.is), two,
+      whole ∙ ap bad_primes next
+        ∙ grind (known.less_than.ensures.value, known.if-less_than.is, known.has.ensures.value, known.if-has.is,
+            known.index.ensures.value, two)
+        ∙ ap (λ k. bad_primes (drop k primes)) (sym known.i.is))
+
+pub key-bad_primes-returns-then-has : needs.key-bad_primes-returns-then-has-goal
+key-bad_primes-returns-then-has known =
+    let i = known.loop-i.i in
+    let primes = known.args.primes.now in
+    let (shorter, two, whole) = known.loop-i.invariant in
+    let next : drop i primes ≡ known.element-primes.value ∷ drop (i + 1) primes =
+      drop_next primes i known.element-primes.is in
+    elim known.after-if-less_than-2.branch [
+      inl way ↦ sym (whole ∙ ap bad_primes next ∙ grind (known.less_than.ensures.value, way.if-less_than.is, two))
+    | inr way ↦
+        sym (whole ∙ ap bad_primes next
+          ∙ grind (known.less_than.ensures.value, way.if-less_than.is, way.has.ensures.value, way.if-has.is,
+              way.index.ensures.value, two))
+    ]
+
+pub key-inverts-loop-p-preserved : needs.key-inverts-loop-p-preserved-goal
+key-inverts-loop-p-preserved known =
+    let (one, whole, each) = known.loop-p.invariant in
+    let p = known.in-Some.field-0.now in
+    let rest = known.borrow-next.new in
+    let step : known.loop-p.p-iterator ≡ p ∷ rest = grind only (known.next.ensures.value, known.in-Some.is) in
+    let first : 2 ≤ p = grind only (each 0 (grind only (step, lengths)), step, elements) in
+    (one,
+      whole ∙ ap (specs.inverts known.args.de.now) step
+        ∙ grind (known.less_one.ensures.value, known.rem.ensures.value, known.equals.ensures.value,
+            known.if-not-equals.is, one, first),
+      λ i inside. grind only (each (i + 1) (grind only (step, lengths, inside)), step, elements))
+
+pub key-impl-PrivateKey-sign_number-octets_of_words-requires :
+    needs.key-impl-PrivateKey-sign_number-octets_of_words-requires-goal
+key-impl-PrivateKey-sign_number-octets_of_words-requires known =
+    let nd = known.fields_of-n.digits in
+    let few = length nd in
+    let (fit, _) = known.invariant_of-n.written in
+    let (width, _, _) = known.invariant_of-self-public.sized in
+    let n_is : known.fields_of-self-public.n ≡ value nd = known.fields_of-n.is in
+    let small : known.fields_of-self-public.n < 2 ^ (64 * few) =
+      subst (λ it. it < 2 ^ (64 * few)) (sym n_is)
+        (subst (λ it. value nd < it) (weight_in_bits few) (value_fits nd few fit)) in
+    let bits_le = width_of_fit width (64 * few) small in
+    let words_is : known.deref-5.result.now ≡ known.power_mod_secret-words.result = known.deref-5.ensures.value in
+    let (words_fit, words_long) = known.power_mod_secret-words.ensures.keeps in
+    let modulus_long : length known.deref-3.result.now ≡ few = ap length known.deref-3.ensures.value in
+    let size_is : known.size.result ≡ specs.octets known.fields_of-self-public.bits =
+      grind (known.size.ensures.value, known.fields_of-self.is, known.fields_of-self-public.is) in
+    (subst AreDigits (sym words_is) words_fit,
+      omega only (size_is, bits_le, ap length words_is, words_long, modulus_long))
+
+pub key-impl-PrivateKey-sign_number-returns : needs.key-impl-PrivateKey-sign_number-returns-goal
+key-impl-PrivateKey-sign_number-returns known =
+    let w_is : known.deref-4.result.now ≡ known.power_mod_secret-words.result = known.deref-4.ensures.value in
+    let copy : known.to_vec-trimmed.result ≡ known.deref-4.result.now =
+      equal_clones known.deref-4.result.now known.to_vec-trimmed.result known.to_vec-trimmed.ensures.value in
+    let (_, _, kept) = known.trim.ensures.value in
+    let s_words : known.of_digits-s.result ≡ value known.power_mod_secret-words.result =
+      known.of_digits-s.ensures.value ∙ kept ∙ ap value (copy ∙ w_is) in
+    let size_is : known.size.result ≡ specs.octets known.fields_of-self-public.bits =
+      grind (known.size.ensures.value, known.fields_of-self.is, known.fields_of-self-public.is) in
+    let p_is : value known.power_mod_secret-words.result
+        ≡ known.args.m.now ^ known.fields_of-self.d % known.fields_of-self-public.n =
+      grind (known.power_mod_secret-words.ensures.unnamed-2, known.deref.ensures.value, known.deref-2.ensures.value,
+        known.deref-3.ensures.value, known.fields_of-m.is, known.fields_of-self-d.is, known.fields_of-n.is) in
+    grind (known.octets_of_words.ensures.value, known.deref-5.ensures.value, s_words, p_is, size_is,
+      known.fields_of-self.is, known.fields_of-self-public.is, known.less_than.ensures.value, known.if-not-less_than.is,
+      known.pow_mod.ensures.value, known.equals.ensures.value, known.if-not-equals.is)
+
+pub key-impl-PublicKey-n-returns-clause-fits : needs.key-impl-PublicKey-n-returns-clause-fits-goal
+key-impl-PublicKey-n-returns-clause-fits known =
+    let (width, _, _) = known.invariant_of-self.sized in
+    grind (octets_fit width, known.fields_of-self.is)

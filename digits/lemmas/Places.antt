@@ -1,0 +1,180 @@
+-- Copyright 2026 The num-bigint-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Digits in any base that are put together, cut or turned round.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.digits.specs use AllBelow, IsTrimmed, highest_first, lowest_first, value
+from Rattle.digits.specs.Lemmas.Values use value-append, value-nil, value-one, weight-one
+from native.Decide use dec_lt
+from native.List use
+    drop, get_or, get_or-append, get_or-append_right, get_or-drop, get_or-replicate, get_or-take, length, length-append,
+    length-drop, length-replicate, length-take, length-take_of_le, replicate, take, take-append-drop
+from native.Nat use mul-le-mul_left, mul-le-mul_right, pow-add, pow-le-pow_right, pow-suc, pow-zero
+from std.List use List, [], reverse, reverse-cons, ◌++◌, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ (base : ℕ) where
+  -- One place more.
+  pub place-cons : (x : ℕ) (xs : List ℕ) → base ^ length (x ∷ xs) ≡ base * base ^ length xs
+  place-cons x xs = pow-suc base (length xs) ∙ omega only
+
+  pub lowest-append : (xs ys : List ℕ)
+      → lowest_first base (xs ++ ys) ≡ lowest_first base xs + lowest_first base ys * base ^ length xs
+  lowest-append [] ys = omega only (ap (λ it. lowest_first base ys * it) (pow-zero base))
+  lowest-append (x ∷ xs) ys =
+      omega only (ap (λ it. base * it) (lowest-append xs ys),
+        ap (λ it. lowest_first base ys * it) (place-cons x xs))
+
+  pub lowest-one : (x : ℕ) → lowest_first base [ x ] ≡ x
+  lowest-one x = omega only
+
+  pub highest-append : (xs ys : List ℕ)
+      → highest_first base (xs ++ ys) ≡ highest_first base xs * base ^ length ys + highest_first base ys
+  highest-append [] ys = omega only
+  highest-append (x ∷ xs) ys =
+      omega only (highest-append xs ys,
+        ap (λ it. x * it) (ap (λ n. base ^ n) (length-append xs ys) ∙ pow-add base (length xs) (length ys)))
+
+  pub highest-one : (x : ℕ) → highest_first base [ x ] ≡ x
+  highest-one x = omega only (ap (λ it. x * it) (pow-zero base))
+
+  pub lowest-fits : 0 < base → (xs : List ℕ) → AllBelow base xs → lowest_first base xs < base ^ length xs
+  lowest-fits more [] _ = omega only (pow-zero base)
+  lowest-fits more (x ∷ xs) below =
+      let first = below 0 (omega only) in
+      let later = lowest-fits more xs λ i inside. below (suc i) (omega only (inside)) in
+      omega only (first, place-cons x xs, mul-le-mul_left base later)
+
+  pub highest-fits : 0 < base → (xs : List ℕ) → AllBelow base xs → highest_first base xs < base ^ length xs
+  highest-fits more [] _ = omega only (pow-zero base)
+  highest-fits more (x ∷ xs) below =
+      let first = below 0 (omega only) in
+      let later = highest-fits more xs λ i inside. below (suc i) (omega only (inside)) in
+      omega only (first, later, place-cons x xs, mul-le-mul_right (base ^ length xs) first)
+
+  pub highest-reverse : (xs : List ℕ) → highest_first base (reverse xs) ≡ lowest_first base xs
+  highest-reverse [] = refl
+  highest-reverse (x ∷ xs) =
+      let unit : base ^ length {A = ℕ} [] ≡ 1 = pow-zero base in
+      let single : base ^ length [ x ] ≡ base = omega only (place-cons x [], ap (λ it. base * it) unit) in
+      ap (highest_first base) (reverse-cons x xs) ∙ highest-append (reverse xs) [ x ]
+      ∙ omega only (ap (λ it. it * base) (highest-reverse xs), highest-one x,
+        ap (λ it. highest_first base (reverse xs) * it) single)
+
+  -- With no zeros at the top, the top digit weighs at least its place.
+  pub lowest-weighs : (xs : List ℕ) → IsTrimmed xs → 0 < length xs → base ^ (length xs - 1) ≤ lowest_first base xs
+  lowest-weighs [] _ none = absurd (omega only (none))
+  lowest-weighs (x ∷ []) top some_digits = omega only (top some_digits, pow-zero base)
+  lowest-weighs (x ∷ y ∷ ys) top _ =
+      let later = lowest-weighs (y ∷ ys) (λ _. shorter (top (omega only))) (omega only) in
+      let one : length (x ∷ y ∷ ys) - 1 ≡ suc (length ys) = omega only in
+      let other : length (y ∷ ys) - 1 ≡ length ys = omega only in
+      omega only (ap (λ n. base ^ n) one, ap (λ n. base * base ^ n) other, pow-suc base (length ys),
+        mul-le-mul_left base later)
+    where
+      shorter : 0 < get_or (x ∷ y ∷ ys) (length (x ∷ y ∷ ys) - 1) 0 → 0 < get_or (y ∷ ys) (length (y ∷ ys) - 1) 0
+      shorter more =
+          subst (λ n. 0 < get_or (y ∷ ys) n 0) {x = length ys} (omega only)
+            (subst (λ n. 0 < get_or (x ∷ y ∷ ys) n 0) {y = suc (length ys)} (omega only) more)
+
+  pub few_digits : 0 < base → (xs : List ℕ) (n : ℕ) → IsTrimmed xs → lowest_first base xs < base ^ n → length xs ≤ n
+  few_digits more xs n trimmed small =
+      let no : ¬ (n + 1 ≤ length xs) =
+        λ longer.
+          omega only (lowest-weighs xs trimmed (omega only (longer)), small,
+            pow-le-pow_right {n = base} more {i = n} {j = length xs - 1} (omega only (longer))) in
+      omega only (no)
+
+  pub lowest-padding : (n : ℕ) → lowest_first base (replicate n 0) ≡ 0
+  unfolding replicate
+  lowest-padding zero = refl
+  lowest-padding (suc n) = omega only (ap (λ it. base * it) (lowest-padding n))
+
+  pub below-zeros : 0 < base → (n : ℕ) → AllBelow base (replicate n 0)
+  below-zeros more n i inside =
+      subst (λ it. it < base)
+          (sym (get_or-replicate 0 0 {i = i} n (omega only (inside, length-replicate {A = ℕ} n 0)))) more
+
+  -- One digit more at the end.
+  pub lowest-last : (xs : List ℕ) (x : ℕ) → lowest_first base (xs ++ [ x ])
+      ≡ lowest_first base xs + x * base ^ length xs
+  lowest-last xs x = lowest-append xs [ x ] ∙ ap (λ it. lowest_first base xs + it * base ^ length xs) (lowest-one x)
+
+  pub highest-last : (xs : List ℕ) (x : ℕ) → highest_first base (xs ++ [ x ]) ≡ highest_first base xs * base + x
+  highest-last xs x =
+      let unit : base ^ length {A = ℕ} [] ≡ 1 = pow-zero base in
+      let single : base ^ length [ x ] ≡ base = omega only (place-cons x [], ap (λ it. base * it) unit) in
+      highest-append xs [ x ] ∙ omega only (highest-one x, ap (λ it. highest_first base xs * it) single)
+
+  -- Zeros at the top count for nothing.
+  pub lowest-zeros : (xs : List ℕ) → ((i : ℕ) → get_or xs i 0 ≡ 0) → lowest_first base xs ≡ 0
+  lowest-zeros [] _ = refl
+  lowest-zeros (x ∷ xs) zeros = omega only (zeros 0, ap (λ it. base * it) (lowest-zeros xs λ i. zeros (suc i)))
+
+  pub lowest-take : (n : ℕ) (xs : List ℕ) → ((i : ℕ) → n ≤ i → get_or xs i 0 ≡ 0)
+      → lowest_first base (take n xs) ≡ lowest_first base xs
+  lowest-take n xs zeros =
+      let none = lowest-zeros (drop n xs) λ i. get_or-drop n xs i 0 ∙ zeros (n + i) (omega only) in
+      sym (ap (lowest_first base) (sym (take-append-drop n xs)) ∙ lowest-append (take n xs) (drop n xs)
+        ∙ ap (λ it. lowest_first base (take n xs) + it * base ^ length (take n xs)) none ∙ omega only)
+
+  pub below-append : {xs ys : List ℕ} → AllBelow base xs → AllBelow base ys → AllBelow base (xs ++ ys)
+  below-append {xs} {ys} of_xs of_ys i inside = elim (dec_lt i (length xs)) [
+        yes low ↦ rw (get_or-append xs ys 0 i low) (of_xs i low)
+      | no high ↦
+          rw (get_or-append_right xs ys 0 i (omega)) (of_ys (i - length xs) (omega (length-append xs ys)))
+      ]
+
+  pub below-take : {xs : List ℕ} (n : ℕ) → AllBelow base xs → AllBelow base (take n xs)
+  below-take {xs} n of_xs i inside =
+      let low : i < n = omega only (inside, length-take n xs) in
+      rw (get_or-take n xs i 0 low) (of_xs i (omega only (inside, length-take n xs)))
+
+  pub below-drop : {xs : List ℕ} (n : ℕ) → AllBelow base xs → AllBelow base (drop n xs)
+  below-drop {xs} n of_xs i inside = rw (get_or-drop n xs i 0) (of_xs (n + i) (omega only (inside, length-drop n xs)))
+
+  pub below-one : {x : ℕ} → x < base → AllBelow base [ x ]
+  below-one small zero _ = small
+  below-one small (suc i) inside = absurd (omega only (inside))
+
+-- The value of digits in base 2^64 is the sum of their places.
+pub value-cons : (x : ℕ) (xs : List ℕ) → value (x ∷ xs) ≡ x + value xs * 2 ^ 64
+value-cons x xs =
+    value-append [ x ] xs ∙ omega only (value-one x, ap (λ it. value xs * it) weight-one)
+
+pub value_is_lowest : (xs : List ℕ) → lowest_first (2 ^ 64) xs ≡ value xs
+value_is_lowest [] = sym value-nil
+value_is_lowest (x ∷ xs) = omega only (value_is_lowest xs, value-cons x xs)
+
+pub pow_groups : (base few i : ℕ) → base ^ (few * i) ≡ (base ^ few) ^ i
+pow_groups base few zero = ap (λ n. base ^ n) {y = 0} (omega only) ∙ omega only (pow-zero base, pow-zero (base ^ few))
+pow_groups base few (suc i) =
+    ap (λ n. base ^ n) {y = few * i + few} (omega only) ∙ pow-add base (few * i) few
+    ∙ ap (λ it. it * base ^ few) (pow_groups base few i) ∙ sym (pow-suc (base ^ few) i)
+
+-- One digit more at the end.
+pub trimmed-append : (xs : List ℕ) {x : ℕ} → 0 < x → IsTrimmed (xs ++ [ x ])
+trimmed-append xs {x} more _ =
+    let last : get_or (xs ++ [ x ]) (length (xs ++ [ x ]) - 1) 0 ≡ x =
+      ap (λ n. get_or (xs ++ [ x ]) n 0) {y = length xs} (omega only (length-append xs [ x ]))
+      ∙ get_or-append_right xs [ x ] 0 (length xs) (omega only)
+      ∙ ap (λ n. get_or [ x ] n 0) {y = 0} (omega only) in
+    subst (λ it. 0 < it) (sym last) more
+
+-- Without the zeros at the top.
+pub trimmed-take : (xs : List ℕ) (n : ℕ) → n ≤ length xs → (0 < n → 0 < get_or xs (n - 1) 0) → IsTrimmed (take n xs)
+trimmed-take xs n inside top exists =
+    let long = length-take_of_le n xs inside in
+    let more : 0 < n = omega only (exists, long) in
+    subst (λ it. 0 < it) (sym (ap (λ k. get_or (take n xs) (k - 1) 0) long
+        ∙ get_or-take n xs (n - 1) 0 (omega only (more))))
+      (top more)
+
+pub trimmed-join : (xs ys : List ℕ) → 0 < length ys → IsTrimmed ys → IsTrimmed (xs ++ ys)
+trimmed-join xs ys more trimmed _ =
+    let long = length-append xs ys in
+    let at : length (xs ++ ys) - 1 - length xs ≡ length ys - 1 = omega only (long, more) in
+    subst (λ it. 0 < it)
+      (sym (get_or-append_right xs ys 0 (length (xs ++ ys) - 1) (omega only (long, more)) ∙ ap (λ n. get_or ys n 0) at))
+      (trimmed more)

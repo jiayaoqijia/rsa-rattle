@@ -1,0 +1,237 @@
+// Copyright 2026 The num-bigint-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Powers with an odd modulus, in Montgomery's way.
+//!
+//! With a modulus of `n` digits, a number `x` is kept as `x * 2^(64 * n) % modulus`. Then a product needs no division.
+
+use crate::constant::{add_masked, subtract};
+use crate::bits::width;
+use crate::comparing::trim;
+use crate::count;
+use crate::dividing::div_rem;
+use crate::growing::shifted_up;
+use crate::multiplying::{add_product, multiply};
+
+ghost { from native.List use drop, get_elem?, get_or };
+
+/// `base ^ exponent % modulus`
+pub fn power_mod_odd(base: &[u64], exponent: &[u64], modulus: &[u64]) -> Vec<u64>
+    requires are_digits { specs.AreDigits base.now × specs.AreDigits exponent.now × specs.AreDigits modulus.now }
+    requires { specs.IsTrimmed exponent.now × specs.IsTrimmed modulus.now }
+    requires is_odd { specs.value modulus.now % 2 ≡ 1 }
+    ensures { specs.Writes result (specs.value base.now ^ specs.value exponent.now % specs.value modulus.now) }
+{
+    let few = count(modulus);
+    let inverse = inverse_of(modulus[0]);
+    // A short exponent isn't worth a table with more than two powers.
+    let size = if count(exponent) < 2 { 1 } else { 4 };
+    let powers = table(base, size, modulus, inverse);
+    let mut wide = vec![0; 2 * few];
+    let mut power = raised(&[1], modulus);
+    let mut left = ((width(exponent) + (size as u64 - 1)) / size as u64) as usize;
+    while left > 0 {
+        left -= 1;
+        square_times(&mut power, &mut wide, size, modulus, inverse);
+        let group = group_at(exponent, left, size);
+        if group > 0 {
+            multiply_by(&mut power, &mut wide, &powers[group], modulus, inverse);
+        }
+    }
+    lowered(power, modulus, inverse)
+}
+
+/// The number `x` for which `odd * x + 1` ends in 64 zeros.
+pub fn inverse_of(odd: u64) -> u64
+    requires { odd % 2 ≡ 1 }
+    ensures { (odd * result + 1) % 2 ^ 64 ≡ 0 }
+{
+    let mut inverse = 0;
+    let mut i = 0u32;
+    while i < 64 {
+        if odd.wrapping_mul(inverse).wrapping_add(1) >> i & 1 == 1 {
+            inverse += 1 << i;
+        }
+        i += 1;
+    }
+    inverse
+}
+
+/// The first `2^size` powers of `base`, as they are kept.
+fn table(base: &[u64], size: u32, modulus: &[u64], inverse: u64) -> Vec<Vec<u64>>
+    requires are_digits { specs.AreDigits base.now }
+    requires { (1 ≤ size) × (size ≤ 4) }
+    requires modulus { specs.IsModulus modulus.now inverse }
+    requires trimmed { specs.IsTrimmed modulus.now }
+    ensures length { length result ≡ 2 ^ size }
+    ensures {
+        (i : ℕ) → (row : List ℕ) → get_elem? result i ≡ Some row
+          → specs.Stands modulus.now row (specs.value base.now ^ i)
+    }
+{
+    let few = modulus.len();
+    let mut wide = vec![0; 2 * few];
+    let first = raised(base, modulus);
+    let mut powers = vec![raised(&[1], modulus), first.clone()];
+    let mut i = 2;
+    while i < 1 << size {
+        product_mod(&mut wide, &powers[i - 1], &first, modulus, inverse);
+        powers.push(wide[few..].to_vec());
+        i += 1;
+    }
+    powers
+}
+
+/// How `x` is kept.
+pub fn raised(x: &[u64], modulus: &[u64]) -> Vec<u64>
+    requires are_digits { specs.AreDigits x.now × specs.AreDigits modulus.now }
+    requires { (0 < length modulus.now) × (length modulus.now ≤ 2 ^ 57) × specs.IsTrimmed modulus.now }
+    ensures { specs.Stands modulus.now result (specs.value x.now) }
+{
+    let few = modulus.len();
+    let (_, mut rest) = div_rem(&shifted_up(x, 64 * few as u64), modulus);
+    rest.resize(few, 0);
+    rest
+}
+
+/// The number that is kept so.
+fn lowered(kept: Vec<u64>, modulus: &[u64], inverse: u64) -> Vec<u64>
+    requires { specs.IsBelow modulus.now kept }
+    requires modulus { specs.IsModulus modulus.now inverse }
+    ensures { (x : ℕ) → specs.Stands modulus.now kept x → specs.Writes result (x % specs.value modulus.now) }
+{
+    let few = modulus.len();
+    let mut wide = kept;
+    wide.resize(2 * few, 0);
+    reduce(&mut wide, modulus, inverse);
+    let mut x = wide[few..].to_vec();
+    trim(&mut x);
+    x
+}
+
+/// The number that a form stands for, with as many digits as the modulus: none is dropped, so the length doesn't
+/// depend on the value.
+pub fn lowered_whole(kept: Vec<u64>, modulus: &[u64], inverse: u64) -> Vec<u64>
+    requires { specs.IsBelow modulus.now kept }
+    requires modulus { specs.IsModulus modulus.now inverse }
+    ensures keeps { specs.AreDigits result × (length result ≡ length modulus.now) }
+    ensures { (x : ℕ) → specs.Stands modulus.now kept x → specs.value result ≡ x % specs.value modulus.now }
+{
+    let few = modulus.len();
+    let mut wide = kept;
+    wide.resize(2 * few, 0);
+    reduce(&mut wide, modulus, inverse);
+    wide[few..].to_vec()
+}
+
+/// `size` bits of the exponent, below which there are `left` groups as long.
+#[inline]
+pub(crate) fn group_at(exponent: &[u64], left: usize, size: u32) -> usize
+    requires are_digits { specs.AreDigits exponent.now }
+    requires size { size ≡ 1 ⊎ size ≡ 4 }
+    requires inside { (left * size < 64 * length exponent.now) × (length exponent.now ≤ 2 ^ 57) }
+    ensures { result ≡ specs.value exponent.now / (2 ^ size) ^ left % 2 ^ size }
+{
+    let at = left * size as usize;
+    (exponent[at / 64] >> (at % 64) & ((1 << size) - 1)) as usize
+}
+
+/// Squares `power` a few times.
+fn square_times(power: &mut [u64], wide: &mut [u64], times: u32, modulus: &[u64], inverse: u64)
+    requires power { specs.IsBelow modulus.now power.old }
+    requires modulus { specs.IsModulus modulus.now inverse }
+    requires wide { length wide.old ≡ 2 * length modulus.now }
+    ensures wide { length wide.new ≡ length wide.old }
+    ensures below { specs.IsBelow modulus.now power.new }
+    ensures { (x : ℕ) → specs.Stands modulus.now power.old x → specs.Stands modulus.now power.new (x ^ 2 ^ times) }
+{
+    let mut i = 0;
+    while i < times {
+        product_mod(wide, power, power, modulus, inverse);
+        power.copy_from_slice(&wide[modulus.len()..]);
+        i += 1;
+    }
+}
+
+/// Multiplies `power` by a number that is kept the same way.
+fn multiply_by(power: &mut [u64], wide: &mut [u64], factor: &[u64], modulus: &[u64], inverse: u64)
+    requires power { specs.IsBelow modulus.now power.old }
+    requires factor { specs.AreDigits factor.now × (length factor.now ≡ length modulus.now) }
+    requires modulus { specs.IsModulus modulus.now inverse }
+    requires wide { length wide.old ≡ 2 * length modulus.now }
+    ensures wide { length wide.new ≡ length wide.old }
+    ensures below { specs.IsBelow modulus.now power.new }
+    ensures {
+        (x y : ℕ) → specs.Stands modulus.now power.old x → specs.Stands modulus.now factor.now y
+          → specs.Stands modulus.now power.new (x * y)
+    }
+{
+    product_mod(wide, power, factor, modulus, inverse);
+    power.copy_from_slice(&wide[modulus.len()..]);
+}
+
+/// Writes the product of two numbers that are kept so to the upper half of `wide`.
+pub fn product_mod(wide: &mut [u64], a: &[u64], b: &[u64], modulus: &[u64], inverse: u64)
+    requires a { specs.IsBelow modulus.now a.now }
+    requires b { specs.AreDigits b.now × (length b.now ≡ length modulus.now) }
+    requires modulus { specs.IsModulus modulus.now inverse }
+    requires wide { length wide.old ≡ 2 * length modulus.now }
+    ensures wide { length wide.new ≡ length wide.old }
+    ensures below { specs.IsBelow modulus.now (drop (length modulus.now) wide.new) }
+    ensures {
+        (x y : ℕ) → specs.Stands modulus.now a.now x → specs.Stands modulus.now b.now y
+          → specs.Stands modulus.now (drop (length modulus.now) wide.new) (x * y)
+    }
+{
+    wide.fill(0);
+    multiply(wide, a, b);
+    reduce(wide, modulus, inverse);
+}
+
+/// Divides by `2^(64 * n)` as it is done modulo `modulus`. The result is in the upper half.
+pub fn reduce(wide: &mut [u64], modulus: &[u64], inverse: u64)
+    requires wide { specs.AreDigits wide.old × (length wide.old ≡ 2 * length modulus.now) }
+    requires modulus { specs.IsModulus modulus.now inverse }
+    requires small { specs.value wide.old < specs.value modulus.now * specs.weight (length modulus.now) }
+    ensures keeps { specs.Keeps wide.old wide.new }
+    ensures less { specs.value (drop (length modulus.now) wide.new) < specs.value modulus.now }
+    ensures {
+        specs.value (drop (length modulus.now) wide.new) * specs.weight (length modulus.now) % specs.value modulus.now
+            ≡ specs.value wide.old % specs.value modulus.now
+    }
+{
+    let few = modulus.len();
+    let mut over = false;
+    let mut i = 0;
+    while i < few {
+        // This multiple of the modulus makes the lowest digit that is left 0.
+        let factor = wide[i].wrapping_mul(inverse);
+        let carry = add_product(wide, i, modulus, factor);
+        let (top, next) = wide[i + few].carrying_add(carry, over);
+        wide[i + few] = top;
+        over = next;
+        i += 1;
+    }
+    settle(&mut wide[few..], over, modulus);
+}
+
+/// Takes the modulus away once if there is enough. `over` stands for a 1 above the top digit.
+pub fn settle(digits: &mut [u64], over: bool, modulus: &[u64])
+    requires are_digits { specs.AreDigits digits.old × specs.AreDigits modulus.now }
+    requires { length digits.old ≡ length modulus.now }
+    requires small {
+        specs.value digits.old + cond over (specs.weight (length modulus.now)) 0 < 2 * specs.value modulus.now
+    }
+    ensures keeps { specs.Keeps digits.old digits.new }
+    ensures less { specs.value digits.new < specs.value modulus.now }
+    ensures {
+        (specs.value digits.new ≡ specs.value digits.old + cond over (specs.weight (length modulus.now)) 0)
+          ⊎ (specs.value digits.new + specs.value modulus.now
+              ≡ specs.value digits.old + cond over (specs.weight (length modulus.now)) 0)
+    }
+{
+    // Always taken away, and then added back under a mask, so that it doesn't branch on the digits.
+    let under = subtract(digits, modulus);
+    let mask = (over as u64).wrapping_sub(under as u64);
+    add_masked(digits, modulus, mask);
+}

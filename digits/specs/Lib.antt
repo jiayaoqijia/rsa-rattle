@@ -1,0 +1,124 @@
+-- Copyright 2026 The num-bigint-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- A number as digits in base 2^64, the lowest first.
+
+pub mod Lemmas
+pub use Rattle.core.specs.Numbers.Bits as bits
+pub use Rattle.core.specs.Numbers.Int as int
+pub use Rattle.core.specs.Numbers.Radix as radix
+pub use Rattle.core.specs.Numbers.Writing as writing
+pub use Rattle.core.specs.Text.Char as char
+pub use Rattle.core.specs.Traits.Cmp as cmp
+pub from native.Bits use test_bit
+from Prim.Native.Nat use log2, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+pub from native.List use replicate
+from native.List use drop, get_or, length, take
+from std.Bool use Bool, cond
+from std.List use List, [], ◌++◌, ◌∷◌
+from native.Bool use eqb
+from std.Logic use ◌≢◌, ◌⊎◌
+from std.Path use ◌≡◌
+
+-- What a 1 in the digit `i` counts.
+unfoldable pub weight : (i : ℕ) → ℕ
+weight i = (2 ^ 64) ^ i
+
+-- What the first digits hold.
+unfoldable pub value_below : (digits : List ℕ) → ℕ → ℕ
+value_below digits zero = 0
+value_below digits (suc i) = value_below digits i + get_or digits i 0 * weight i
+
+abbrev pub value : (digits : List ℕ) → ℕ
+value digits = value_below digits (length digits)
+
+abbrev pub AreDigits : List ℕ → Type 0
+AreDigits digits = (i : ℕ) → get_or digits i 0 < 2 ^ 64
+
+abbrev pub AreZeros : List ℕ → Type 0
+AreZeros digits = (i : ℕ) → get_or digits i 0 ≡ 0
+
+-- The top digit isn't 0.
+abbrev pub IsTrimmed : List ℕ → Type 0
+IsTrimmed digits = 0 < length digits → 0 < get_or digits (length digits - 1) 0
+
+-- The digits of `n`, with no zeros at the top.
+abbrev pub Writes : (digits : List ℕ) (n : ℕ) → Type 0
+Writes digits n = AreDigits digits × IsTrimmed digits × (value digits ≡ n)
+
+-- Digits are changed in place.
+abbrev pub Keeps : (old new : List ℕ) → Type 0
+Keeps old new = AreDigits new × (length new ≡ length old)
+
+-- Only the digits from `start` up to `end` change.
+abbrev pub Stays : (old new : List ℕ) (start end : ℕ) → Type 0
+Stays old new start end =
+    Keeps old new × ((i : ℕ) → i < start ⊎ end ≤ i → get_or new i 0 ≡ get_or old i 0)
+
+-- With `cross` what the products of two halves' differences give: what the other two products come to.
+abbrev pub middle : (takes_away : Bool) (low high cross : ℕ) → ℕ
+middle takes_away low high cross = cond takes_away (low + high - cross) (low + high + cross)
+
+-- A number below `2^width`, but not below half of that.
+abbrev pub IsWidth : (width n : ℕ) → Type 0
+IsWidth width n = n < 2 ^ width × (0 < width → 2 ^ (width - 1) ≤ n)
+
+-- How many bits are 1.
+abbrev pub ones : ℕ → ℕ
+ones n = bits.count_ones (log2 n + 1) n
+
+-- ---- Digits in any base
+
+-- The number that these digits write in a base, with the lowest digit first.
+abbrev pub lowest_first : (base : ℕ) → List ℕ → ℕ
+lowest_first _ [] = 0
+lowest_first base (digit ∷ rest) = digit + base * lowest_first base rest
+
+-- The same, with the highest digit first.
+abbrev pub highest_first : (base : ℕ) → List ℕ → ℕ
+highest_first _ [] = 0
+highest_first base (digit ∷ rest) = digit * base ^ length rest + highest_first base rest
+
+abbrev pub AllBelow : (base : ℕ) → List ℕ → Type 0
+AllBelow base digits = (i : ℕ) → i < length digits → get_or digits i 0 < base
+
+-- ---- Powers
+
+-- An odd modulus, and what makes the lowest digit of a product with it end in zeros. Its top digits may be 0.
+abbrev pub IsModulus : (modulus : List ℕ) (inverse : ℕ) → Type 0
+IsModulus modulus inverse =
+    AreDigits modulus × (0 < length modulus) × (length modulus ≤ 2 ^ 57)
+    × (value modulus % 2 ≡ 1)
+    × ((get_or modulus 0 0 * inverse + 1) % 2 ^ 64 ≡ 0)
+
+-- Digits of a number below the modulus, with as many digits.
+abbrev pub IsBelow : (modulus digits : List ℕ) → Type 0
+IsBelow modulus digits = AreDigits digits × (length digits ≡ length modulus) × (value digits < value modulus)
+
+-- Row `j` of a table whose rows have `n` digits each.
+abbrev pub row : (table : List ℕ) (n j : ℕ) → List ℕ
+row table n j = drop (j * n) (take (j * n + n) table)
+
+-- How a number `x` is kept while powers are made.
+abbrev pub Stands : (modulus digits : List ℕ) (x : ℕ) → Type 0
+Stands modulus digits x =
+    AreDigits digits × (length digits ≡ length modulus)
+    × (value digits ≡ x * weight (length modulus) % value modulus)
+
+-- ---- Text
+
+-- The number as text in a base, the highest digit first, and "0" for 0.
+abbrev pub text : (is_upper : Bool) (base n : ℕ) → List ℕ
+text is_upper base n = writing.digits_within is_upper base n n
+
+abbrev pub underscore : ℕ
+underscore = 0x5f
+
+abbrev pub without_underscores : List ℕ → List ℕ
+without_underscores [] = []
+without_underscores (byte ∷ rest) = cond (eqb byte underscore) [] [ byte ] ++ without_underscores rest
+
+-- The text writes `n` without a sign. After its first digit it may have `_`, which counts for nothing.
+abbrev pub IsNumeral : (base : ℕ) → List ℕ → ℕ → Type 0
+IsNumeral base text n =
+    (get_or text 0 0 ≢ underscore) × radix.IsNumeral base (without_underscores text) n

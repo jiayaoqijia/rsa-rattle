@@ -1,0 +1,176 @@
+-- Copyright 2026 The num-bigint-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Division by a digit whose inverse is known.
+from RattleGenerated.Prelude use ThisTarget
+mod Reciprocal {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.digits.crate.needs {𝓁} as needs
+from Rattle.digits.crate.proofs.Quotients {𝓁} use normal
+from Rattle.digits.crate.proofs.Steps use shifted_up
+from Rattle.core.specs.Numbers.Bits use LeadingZeros
+from native.Bits use bit_or-zero, two-pow-pos
+from Rattle.digits.specs.Lemmas.Values use quotient_is
+from native.Nat use
+    div-add-mod, div-lt_iff_lt-mul, mul-div_cancel, le_of_lt, mod-eq_of_lt, mod-lt, mul-le-mul_left, mul-le-mul_right
+from std.Bool use cond
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The quotient that the inverse gives
+
+-- `high * 2^64 + low` is divided by `d`, whose inverse is `v + 2^64`.
+mod _ {d v high low : ℕ} (less : high < d) (fits : (v + 2 ^ 64) * d < 2 ^ 128) (small : low < 2 ^ 64)
+    (d_small : d < 2 ^ 64) where
+  sum_fits : v * high + (high * 2 ^ 64 + low) < 2 ^ 128
+  sum_fits = omega only (fits, small, mul-le-mul_left (v + 2 ^ 64) less)
+
+  not_too_large : (q : ℕ) → q * 2 ^ 64 ≤ v * high + (high * 2 ^ 64 + low) → q * d ≤ high * 2 ^ 64 + low
+  not_too_large q is =
+      omega only (mul-le-mul_right d is, mul-le-mul_left high (le_of_lt fits), mul-le-mul_left low (le_of_lt d_small))
+
+  room : (q rest : ℕ) → q * d + rest ≡ high * 2 ^ 64 + low → d ≤ rest → q + 1 < 2 ^ 64
+  room q rest is more =
+      let no : ¬ (2 ^ 64 ≤ q + 1) = λ large. omega only (is, more, mul-le-mul_right d large, less, small) in
+      omega only (no)
+
+pub reciprocal-divide_by_inverse-overflow_mul-quotient : needs.reciprocal-divide_by_inverse-overflow_mul-quotient-goal
+reciprocal-divide_by_inverse-overflow_mul-quotient known =
+    let (less, _, fits) = known.requires in
+    omega only (sum_fits less fits known.ranges.low known.ranges.divisor)
+
+pub reciprocal-divide_by_inverse-overflow_sub-rest : needs.reciprocal-divide_by_inverse-overflow_sub-rest-goal
+reciprocal-divide_by_inverse-overflow_sub-rest known =
+    let (less, _, fits) = known.requires in
+    let q = known.quotient.result in
+    let enough : q * 2 ^ 64 ≤ known.args.inverse * known.args.high + (known.args.high * 2 ^ 64 + known.args.low) =
+      omega only (known.quotient.is, known.whole.is)
+    in
+    omega only (not_too_large less fits known.ranges.low known.ranges.divisor q enough, known.whole.is,
+      ap (λ it. q * it) known.divisor.is)
+
+pub reciprocal-divide_by_inverse-loop-rest-init : needs.reciprocal-divide_by_inverse-loop-rest-init-goal
+reciprocal-divide_by_inverse-loop-rest-init known =
+    let (less, _, fits) = known.requires in
+    let q = known.quotient.result in
+    let d = known.divisor.result in
+    let enough : q * d ≤ known.whole.result =
+      omega only (not_too_large less fits known.ranges.low known.ranges.divisor q
+          (omega only (known.quotient.is, known.whole.is)),
+        known.whole.is, ap (λ it. q * it) known.divisor.is)
+    in
+    let before : q * d + known.rest.result ≡ known.args.high * 2 ^ 64 + known.args.low =
+      omega only (known.rest.is, enough, known.whole.is)
+    in
+    elim known.if-is_more.branch [
+      inl way ↦
+        let once : known.quotient-2.result ≡ q + 1 =
+          known.quotient-2.is ∙ ap (λ it. q + cond it 1 0) way.if-is_more.is
+        in
+        let more : d ≤ known.rest.result = grind only (known.is_more.is, way.if-is_more.is) in
+        omega only (before, ap (λ it. it * d) once, known.rest-2.is, way.value-is, more)
+    | inr way ↦
+        let same : known.quotient-2.result ≡ q + 0 =
+          known.quotient-2.is ∙ ap (λ it. q + cond it 1 0) way.if-is_more.is
+        in
+        omega only (before, ap (λ it. it * d) same, known.rest-2.is, way.value-is)
+    ]
+
+-- ---- Making the divisor
+
+made : {d s : ℕ} (v : ℕ) → 2 ^ 63 ≤ s → s < 2 ^ 64 → v ≡ (2 ^ 128 - 1) / s - 2 ^ 64
+    → (2 ^ 64 ≤ (2 ^ 128 - 1) / s) × ((2 ^ 128 - 1) / s - 2 ^ 64 < 2 ^ 64) × ((v + 2 ^ 64) * s < 2 ^ 128)
+made {s = s} v normal small is =
+    let q = (2 ^ 128 - 1) / s in
+    let whole = div-add-mod (2 ^ 128 - 1) s in
+    let rest = mod-lt (2 ^ 128 - 1) {m = s} (omega only (normal)) in
+    let large : 2 ^ 64 ≤ q =
+      let no : ¬ (q + 1 ≤ 2 ^ 64) = λ few. omega only (whole, rest, small, mul-le-mul_right s few) in omega only (no)
+    in
+    let few : q < 2 ^ 65 =
+      let no : ¬ (2 ^ 65 ≤ q) = λ many. omega only (whole, normal, mul-le-mul_right s many) in omega only (no)
+    in
+    let back : v + 2 ^ 64 ≡ q = omega only (is, large) in
+    (large, omega only (few, large), omega only (ap (λ it. it * s) back, whole))
+
+-- The shifted divisor.
+shifted_is : {d bits s : ℕ} → 0 < d → LeadingZeros 64 d bits → s ≡ d * 2 ^ bits % 2 ^ 64
+    → (bits < 64) × (s ≡ d * 2 ^ bits) × (2 ^ 63 ≤ s)
+shifted_is {d} {bits} more zeros is =
+    let (few, room, top) = normal more zeros in
+    let same = is ∙ mod-eq_of_lt (omega only (room, two-pow-pos bits)) in
+    (few, same, omega only (same, top))
+
+pub reciprocal-impl-Divisor-new-nonzero_div-inverse : needs.reciprocal-impl-Divisor-new-nonzero_div-inverse-goal
+reciprocal-impl-Divisor-new-nonzero_div-inverse known =
+    let (_, _, top) = shifted_is known.requires known.leading_zeros-bits.ensures.value known.shifted.is in
+    omega only (top)
+
+pub reciprocal-impl-Divisor-new-overflow_sub-inverse : needs.reciprocal-impl-Divisor-new-overflow_sub-inverse-goal
+reciprocal-impl-Divisor-new-overflow_sub-inverse known =
+    let (_, _, top) = shifted_is known.requires known.leading_zeros-bits.ensures.value known.shifted.is in
+    (made {d = 0} _ top known.shifted.range refl).0
+
+pub reciprocal-impl-Divisor-new-cast-inverse-2 : needs.reciprocal-impl-Divisor-new-cast-inverse-2-goal
+reciprocal-impl-Divisor-new-cast-inverse-2 known =
+    let (_, _, top) = shifted_is known.requires known.leading_zeros-bits.ensures.value known.shifted.is in
+    (made {d = 0} _ top known.shifted.range refl).1
+
+pub reciprocal-impl-Divisor-new-invariant_of-result : needs.reciprocal-impl-Divisor-new-invariant_of-result-goal
+reciprocal-impl-Divisor-new-invariant_of-result known =
+    let (few, same, top) = shifted_is known.requires known.leading_zeros-bits.ensures.value known.shifted.is in
+    record {
+      is_shifted = (few, same, top);
+      is_inverse = (made {d = 0} known.inverse.result top known.shifted.range known.inverse.is).2;
+    }
+
+-- ---- Shifted numbers
+
+mod _ {d bits s high low : ℕ} (few : bits < 64) (same : s ≡ d * 2 ^ bits) (s_small : s < 2 ^ 64)
+    (less : high < d) (high_small : high < 2 ^ 64) (low_small : low < 2 ^ 64) where
+  abbrev above : ℕ
+  above = bit_or (high * 2 ^ bits % 2 ^ 64) (low / 2 ^ 1 / 2 ^ (63 - bits))
+
+  abbrev below : ℕ
+  below = low * 2 ^ bits % 2 ^ 64
+
+  moved : (above < s) × (above * 2 ^ 64 + below ≡ (high * 2 ^ 64 + low) * 2 ^ bits)
+  moved =
+      let (low_is, carry, _) = shifted_up low bits 0 low_small few (two-pow-pos bits) in
+      let (high_is, _, fits) = shifted_up high bits (low / 2 ^ 1 / 2 ^ (63 - bits)) high_small few carry in
+      let next = mul-le-mul_right (2 ^ bits) less in
+      let alone = bit_or-zero below in
+      (omega only (high_is, carry, next, same, s_small),
+        omega only (high_is, carry, next, same, s_small, low_is, alone, ap (λ it. it * 2 ^ 64) high_is))
+
+unshifted : (q r d p : ℕ) {n : ℕ} → 0 < p → q * (d * p) + r ≡ n * p → r < d * p → (q * d + r / p ≡ n) × (r / p < d)
+unshifted q r d p {n} more is less =
+    ((quotient_is (q * d + r / p) (r % p) p {n = n * p} (omega only (is, div-add-mod r p)) (mod-lt r more)).0
+        ∙ mul-div_cancel n more,
+      (div-lt_iff_lt-mul more).1 less)
+
+pub reciprocal-impl-Divisor-divide-divide_by_inverse-quotient-requires :
+    needs.reciprocal-impl-Divisor-divide-divide_by_inverse-quotient-requires-goal
+reciprocal-impl-Divisor-divide-divide_by_inverse-quotient-requires known =
+    let (few, same, top) = known.invariant_of-self.is_shifted in
+    let less = subst (λ it. known.args.high < it) known.fields_of-self.is known.requires in
+    let (fits, _) = moved few same known.ranges-fields_of-self.self-shifted less known.ranges.high known.ranges.low in
+    (subst (λ it. it < known.fields_of-self.shifted) (sym known.above.is) fits, top, known.invariant_of-self.is_inverse)
+
+pub reciprocal-impl-Divisor-divide-returns : needs.reciprocal-impl-Divisor-divide-returns-goal
+reciprocal-impl-Divisor-divide-returns known =
+    let (few, same, _) = known.invariant_of-self.is_shifted in
+    let bits = known.fields_of-self.bits in
+    let s = known.fields_of-self.shifted in
+    let d = known.fields_of-self.divisor in
+    let two = known.divide_by_inverse-quotient in
+    let less = subst (λ it. known.args.high < it) known.fields_of-self.is known.requires in
+    let is = (moved few same known.ranges-fields_of-self.self-shifted less known.ranges.high known.ranges.low).1 in
+    let (whole, small) = unshifted two.result.0 two.result.1 d (2 ^ bits) (two-pow-pos bits)
+      (ap (λ it. two.result.0 * it + two.result.1) (sym same) ∙ two.ensures.value.0
+        ∙ ap (λ it. it * 2 ^ 64 + known.args.low * 2 ^ bits % 2 ^ 64) known.above.is ∙ is)
+      (omega only (two.ensures.value.1, same))
+    in
+    (ap (λ it. two.result.0 * it + two.result.1 / 2 ^ bits) known.fields_of-self.is ∙ whole,
+      subst (λ it. two.result.1 / 2 ^ bits < it) (sym known.fields_of-self.is) small)

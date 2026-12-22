@@ -1,0 +1,28 @@
+-- Copyright 2026 The rsa-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The lists of MGF1 and PSS, a step at a time.
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.rsa.specs use i2osp, hash, mgf_blocks, xor_from, zeros_first
+from Rattle.rsa.types use hash-Hash as Hash
+from RattleGenerated.Prelude use bit_xor
+from native.List use get_or
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- One more block goes at the end.
+pub blocks_last : (h : Hash) (seed : List ℕ) (a c : ℕ)
+    → mgf_blocks h seed a (suc c) ≡ mgf_blocks h seed a c ++ hash h (seed ++ i2osp (a + c) 4)
+blocks_last h seed a zero =
+    append-nil (hash h (seed ++ i2osp a 4)) ∙ ap (λ k. hash h (seed ++ i2osp k 4)) (omega only)
+blocks_last h seed a (suc c) =
+    ap (λ it. hash h (seed ++ i2osp a 4) ++ it) (blocks_last h seed (suc a) c)
+      ∙ sym (append_assoc (hash h (seed ++ i2osp a 4)) (mgf_blocks h seed (suc a) c) (hash h (seed ++ i2osp (suc a + c) 4)))
+      ∙ ap (λ k. mgf_blocks h seed a (suc c) ++ hash h (seed ++ i2osp k 4)) (omega only)
+
+-- A step of xor.
+pub xor_step : (out rest mask : List ℕ) (b i : ℕ)
+    → out ++ xor_from (b ∷ rest) mask i ≡ (out ++ [ bit_xor b (get_or mask i 0) ]) ++ xor_from rest mask (i + 1)
+xor_step out rest mask b i =
+    ap (λ k. out ++ (bit_xor b (get_or mask i 0) ∷ xor_from rest mask k)) (omega only)
+      ∙ sym (append_assoc out [ bit_xor b (get_or mask i 0) ] (xor_from rest mask (i + 1)))

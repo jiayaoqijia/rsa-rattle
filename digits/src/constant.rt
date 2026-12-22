@@ -1,0 +1,275 @@
+// Copyright 2026 The crypto-bigint-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Loops for numbers that are secret. Which way they branch, how often they loop and which places they read and
+//! write depend only on the lengths of their slices, never on the digits. That the compiled program keeps to
+//! this is neither proved nor measured.
+
+use crate::count;
+use crate::montgomery::{group_at, inverse_of, lowered_whole, raised, reduce};
+use crate::multiplying::multiply_rows;
+
+ghost { from native.Bool use eqb };
+ghost { from native.List use drop, take };
+
+/// `x - y` in place, where both have as many digits. It gives whether `y` was more.
+pub fn subtract(x: &mut [u64], y: &[u64]) -> bool
+    requires are_digits { specs.AreDigits x.old × specs.AreDigits y.now }
+    requires same { length y.now ≡ length x.old }
+    ensures keeps { specs.Keeps x.old x.new }
+    ensures {
+        specs.value x.new + specs.value y.now ≡ specs.value x.old + cond result (specs.weight (length x.old)) 0
+    }
+{
+    let mut borrow = false;
+    let mut i = 0;
+    while i < x.len() {
+        let (left, under) = x[i].borrowing_sub(y[i], borrow);
+        x[i] = left;
+        borrow = under;
+        i += 1;
+    }
+    borrow
+}
+
+/// Adds `y` in place if `mask` has all its bits set, and nothing if it is 0. It gives what is carried out.
+pub fn add_masked(x: &mut [u64], y: &[u64], mask: u64) -> bool
+    requires are_digits { specs.AreDigits x.old × specs.AreDigits y.now }
+    requires same { length y.now ≡ length x.old }
+    requires mask { (mask ≡ 0) ⊎ (mask ≡ 2 ^ 64 - 1) }
+    ensures keeps { specs.Keeps x.old x.new }
+    ensures {
+        specs.value x.new + cond result (specs.weight (length x.old)) 0
+            ≡ specs.value x.old + cond (eqb mask 0) 0 (specs.value y.now)
+    }
+{
+    let mut carry = false;
+    let mut i = 0;
+    while i < x.len() {
+        let (sum, over) = x[i].carrying_add(y[i] & mask, carry);
+        x[i] = sum;
+        carry = over;
+        i += 1;
+    }
+    carry
+}
+
+/// Adds one digit at the bottom and carries through all the digits. It gives what goes out at the top.
+pub fn add_digit(x: &mut [u64], digit: u64) -> u64
+    requires are_digits { specs.AreDigits x.old }
+    ensures keeps { specs.Keeps x.old x.new }
+    ensures { specs.value x.new + result * specs.weight (length x.old) ≡ specs.value x.old + digit }
+{
+    let mut carry = digit;
+    let mut i = 0;
+    while i < x.len() {
+        let (sum, over) = x[i].overflowing_add(carry);
+        x[i] = sum;
+        carry = over as u64;
+        i += 1;
+    }
+    carry
+}
+
+/// Takes one digit away at the bottom and borrows through all the digits. It gives what is borrowed at the top.
+pub fn subtract_digit(x: &mut [u64], digit: u64) -> u64
+    requires are_digits { specs.AreDigits x.old }
+    ensures keeps { specs.Keeps x.old x.new }
+    ensures { specs.value x.new + digit ≡ specs.value x.old + result * specs.weight (length x.old) }
+{
+    let mut borrow = digit;
+    let mut i = 0;
+    while i < x.len() {
+        let (left, under) = x[i].overflowing_sub(borrow);
+        x[i] = left;
+        borrow = under as u64;
+        i += 1;
+    }
+    borrow
+}
+
+/// `y` in place of `x` if `mask` has all its bits set, and `x` as it is if it is 0.
+pub fn select(x: &mut [u64], y: &[u64], mask: u64)
+    requires are_digits { specs.AreDigits x.old × specs.AreDigits y.now }
+    requires same { length y.now ≡ length x.old }
+    requires mask { (mask ≡ 0) ⊎ (mask ≡ 2 ^ 64 - 1) }
+    ensures keeps { specs.Keeps x.old x.new }
+    ensures { specs.value x.new ≡ cond (eqb mask 0) (specs.value x.old) (specs.value y.now) }
+{
+    let mut i = 0;
+    while i < x.len() {
+        let d = x[i];
+        x[i] = d ^ (mask & (d ^ y[i]));
+        i += 1;
+    }
+}
+
+/// Copies the row `index` of the 16 rows of `table` to `chosen`. It reads every row, whatever `index` is.
+pub fn lookup(chosen: &mut [u64], table: &[u64], index: usize)
+    requires are_digits { specs.AreDigits chosen.old × specs.AreDigits table.now }
+    requires room { (length table.now ≡ 16 * length chosen.old) × (index < 16) }
+    ensures keeps { specs.Keeps chosen.old chosen.new }
+    ensures { specs.value chosen.new ≡ specs.value (specs.row table.now (length chosen.old) index) }
+{
+    let n = chosen.len();
+    let mut j = 0;
+    while j < 16 {
+        // All bits set if `j` is `index`, else none.
+        let mask = 0u64.wrapping_sub(((j ^ index) as u64).wrapping_sub(1) >> 63);
+        select(chosen, &table[j * n..j * n + n], mask);
+        j += 1;
+    }
+}
+
+/// Writes `row` to `table`, from `at` on.
+fn put(table: &mut [u64], at: usize, row: &[u64])
+    requires { at + length row.now ≤ length table.old }
+    ensures length { length table.new ≡ length table.old }
+    ensures written { drop at (take (at + length row.now) table.new) ≡ row.now }
+    ensures others {
+        (start end : ℕ) → end ≤ at ⊎ at + length row.now ≤ start
+          → drop start (take end table.new) ≡ drop start (take end table.old)
+    }
+    ensures are_digits { specs.AreDigits table.old → specs.AreDigits row.now → specs.AreDigits table.new }
+{
+    table[at..at + row.len()].copy_from_slice(row);
+}
+
+/// `x * y` to `out`, which has just enough digits, all of them 0: a row for each digit of `y`.
+pub fn multiply(out: &mut [u64], x: &[u64], y: &[u64])
+    requires are_digits { specs.AreDigits x.now × specs.AreDigits y.now }
+    requires room { length out.old ≡ length x.now + length y.now }
+    requires zeros { specs.AreZeros out.old }
+    ensures keeps { specs.Keeps out.old out.new }
+    ensures { specs.value out.new ≡ specs.value x.now * specs.value y.now }
+{
+    multiply_rows(out, x, y);
+}
+
+/// Writes the product of two numbers that are kept as `montgomery` keeps them to the upper half of `wide`.
+pub fn product_mod(wide: &mut [u64], a: &[u64], b: &[u64], modulus: &[u64], inverse: u64)
+    requires a { specs.IsBelow modulus.now a.now }
+    requires b { specs.AreDigits b.now × (length b.now ≡ length modulus.now) }
+    requires modulus { specs.IsModulus modulus.now inverse }
+    requires wide { length wide.old ≡ 2 * length modulus.now }
+    ensures wide { length wide.new ≡ length wide.old }
+    ensures below { specs.IsBelow modulus.now (drop (length modulus.now) wide.new) }
+    ensures {
+        (x y : ℕ) → specs.Stands modulus.now a.now x → specs.Stands modulus.now b.now y
+          → specs.Stands modulus.now (drop (length modulus.now) wide.new) (x * y)
+    }
+{
+    wide.fill(0);
+    multiply_rows(wide, a, b);
+    reduce(wide, modulus, inverse);
+}
+
+/// Squares `power` a few times.
+fn square_times(power: &mut [u64], wide: &mut [u64], times: u32, modulus: &[u64], inverse: u64)
+    requires power { specs.IsBelow modulus.now power.old }
+    requires modulus { specs.IsModulus modulus.now inverse }
+    requires wide { length wide.old ≡ 2 * length modulus.now }
+    ensures wide { length wide.new ≡ length wide.old }
+    ensures below { specs.IsBelow modulus.now power.new }
+    ensures { (x : ℕ) → specs.Stands modulus.now power.old x → specs.Stands modulus.now power.new (x ^ 2 ^ times) }
+{
+    let mut i = 0;
+    while i < times {
+        product_mod(wide, power, power, modulus, inverse);
+        power.copy_from_slice(&wide[modulus.len()..]);
+        i += 1;
+    }
+}
+
+/// Multiplies `power` by a number that is kept the same way.
+fn multiply_by(power: &mut [u64], wide: &mut [u64], factor: &[u64], modulus: &[u64], inverse: u64)
+    requires power { specs.IsBelow modulus.now power.old }
+    requires factor { specs.AreDigits factor.now × (length factor.now ≡ length modulus.now) }
+    requires modulus { specs.IsModulus modulus.now inverse }
+    requires wide { length wide.old ≡ 2 * length modulus.now }
+    ensures wide { length wide.new ≡ length wide.old }
+    ensures below { specs.IsBelow modulus.now power.new }
+    ensures {
+        (x y : ℕ) → specs.Stands modulus.now power.old x → specs.Stands modulus.now factor.now y
+          → specs.Stands modulus.now power.new (x * y)
+    }
+{
+    product_mod(wide, power, factor, modulus, inverse);
+    power.copy_from_slice(&wide[modulus.len()..]);
+}
+
+/// `x ^ exponent` to `power`, kept the way `base` keeps `x`, where `one` keeps 1. Every bit of every digit of the
+/// exponent counts, 4 at a time, and for each 4 the whole table is read. `table` has room for 16 numbers, and
+/// `chosen` and `wide` for one and two.
+pub fn power(power: &mut [u64], base: &[u64], one: &[u64], exponent: &[u64], modulus: &[u64], inverse: u64,
+    table: &mut [u64], chosen: &mut [u64], wide: &mut [u64])
+    requires base { specs.IsBelow modulus.now base.now }
+    requires one { specs.IsBelow modulus.now one.now × specs.Stands modulus.now one.now 1 }
+    requires exponent { specs.AreDigits exponent.now × (length exponent.now ≤ 2 ^ 57) }
+    requires modulus { specs.IsModulus modulus.now inverse }
+    requires room {
+        (length power.old ≡ length modulus.now) × (length chosen.old ≡ length modulus.now)
+        × (length table.old ≡ 16 * length modulus.now) × (length wide.old ≡ 2 * length modulus.now)
+        × specs.AreDigits table.old
+    }
+    ensures below { specs.IsBelow modulus.now power.new }
+    ensures {
+        (x : ℕ) → specs.Stands modulus.now base.now x
+          → specs.Stands modulus.now power.new (x ^ specs.value exponent.now)
+    }
+{
+    let n = modulus.len();
+    // Row `j` of the table keeps `x ^ j`.
+    chosen.copy_from_slice(one);
+    let mut j = 0;
+    while j < 16 {
+        put(table, j * n, chosen);
+        multiply_by(chosen, wide, base, modulus, inverse);
+        j += 1;
+    }
+    power.copy_from_slice(one);
+    let mut left = 16 * exponent.len();
+    while left > 0 {
+        left -= 1;
+        square_times(power, wide, 4, modulus, inverse);
+        lookup(chosen, table, group_at(exponent, left, 4));
+        multiply_by(power, wide, chosen, modulus, inverse);
+    }
+}
+
+/// `base ^ exponent % modulus`, for an exponent that is secret. The loops, and the places read and written, depend only
+/// on the lengths of the three, and the result has as many digits as the modulus. The base and the modulus are brought
+/// into Montgomery's form by division, which depends on their values, so they should be public.
+pub fn power_mod_secret(base: &[u64], exponent: &[u64], modulus: &[u64]) -> Vec<u64>
+    requires are_digits { specs.AreDigits base.now × specs.AreDigits exponent.now × specs.AreDigits modulus.now }
+    requires trimmed { specs.IsTrimmed modulus.now }
+    requires is_odd { specs.value modulus.now % 2 ≡ 1 }
+    ensures keeps { specs.AreDigits result × (length result ≡ length modulus.now) }
+    ensures { specs.value result ≡ specs.value base.now ^ specs.value exponent.now % specs.value modulus.now }
+{
+    let few = count(modulus);
+    count(exponent);
+    let inverse = inverse_of(modulus[0]);
+    let x = raised(base, modulus);
+    let one = raised(&[1], modulus);
+    let mut kept = vec![0; few];
+    let mut table = vec![0; 16 * few];
+    let mut chosen = vec![0; few];
+    let mut wide = vec![0; 2 * few];
+    power(&mut kept, &x, &one, exponent, modulus, inverse, &mut table, &mut chosen, &mut wide);
+    lowered_whole(kept, modulus, inverse)
+}
+
+/// All the bytes of the digits, the lowest first: 8 for each digit, with no zeros dropped at the top.
+pub fn to_bytes_whole(digits: &[u64]) -> Vec<u8>
+    requires { specs.AreDigits digits.now }
+    ensures { (length result ≡ 8 * length digits.now) × (specs.lowest_first 256 result ≡ specs.value digits.now) }
+{
+    let mut bytes = Vec::with_capacity(count(digits) * 8);
+    let mut i = 0;
+    while i < digits.len() {
+        bytes.extend_from_slice(&digits[i].to_le_bytes());
+        i += 1;
+    }
+    bytes
+}

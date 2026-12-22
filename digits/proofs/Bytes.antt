@@ -1,0 +1,291 @@
+-- Copyright 2026 The num-bigint-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Numbers from and to bytes, and from and to digits of 32 bits.
+from RattleGenerated.Prelude use ThisTarget
+mod Bytes {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.digits.crate.needs {𝓁} as needs
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.digits.crate.proofs.Growing {𝓁} use added
+from Rattle.digits.specs use AreDigits, IsTrimmed, Writes, lowest_first, value, value_below, weight
+from Rattle.digits.specs.Lemmas.Places use lowest-append, lowest-take, pow_groups, trimmed-take
+from Rattle.digits.specs.Lemmas.Values use
+    digits_append, digits_one, found, nil_writes, value-append, value-nil, value-one, value_below-suc, value_below-zero,
+    weight-suc, weight-zero, weight_def
+from native.List use
+    drop, get_elem?, get_or, get_or-eq_default, length, length-append, length-take_of_le, take, take-append-drop
+from native.Nat use div-add-mod, div-lt_iff_lt-mul, pow-suc, pow-zero
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Digits from groups in a smaller base
+
+pub no_digits : {digits : List ℕ} (n : ℕ) → digits ≡ []
+    → AreDigits digits × (value digits + n * weight (length digits) ≡ n)
+no_digits n none =
+    subst (λ it. AreDigits it × (value it + n * weight (length it) ≡ n)) (sym none)
+      (nil_writes.0, omega only (value-nil, ap (λ it. n * it) weight-zero))
+
+-- The lowest group of `rest` becomes a digit.
+pub one_group : {digits new rest next : List ℕ} {digit n : ℕ} (base few : ℕ) → base ^ few ≡ 2 ^ 64
+    → few ≤ length rest → new ≡ digits ++ [ digit ] → digit ≡ lowest_first base (take few rest) → next ≡ drop few rest
+    → digit < 2 ^ 64
+    → AreDigits digits × (value digits + lowest_first base rest * weight (length digits) ≡ n)
+    → AreDigits new × (value new + lowest_first base next * weight (length new) ≡ n)
+one_group {digits} {new} {rest} {next} {digit} base few whole inside made is left small (fit, so_far) =
+    let w = weight (length digits) in
+    let cut : lowest_first base rest ≡ digit + lowest_first base next * 2 ^ 64 =
+      ap (lowest_first base) (sym (take-append-drop few rest)) ∙ lowest-append base (take few rest) (drop few rest)
+      ∙ ap (λ k. lowest_first base (take few rest) + lowest_first base (drop few rest) * k)
+          (ap (λ n. base ^ n) (length-take_of_le few rest inside) ∙ whole)
+      ∙ ap (λ it. it + lowest_first base (drop few rest) * 2 ^ 64) (sym is)
+      ∙ ap (λ xs. digit + lowest_first base xs * 2 ^ 64) (sym left) in
+    let longer : weight (length new) ≡ w * 2 ^ 64 =
+      ap weight (ap length made ∙ length-append digits [ digit ]) ∙ weight-suc (length digits) in
+    (subst AreDigits (sym made) (digits_append fit (digits_one small)),
+      ap (λ k. value new + lowest_first base next * k) longer
+        ∙ ap (λ it. it + lowest_first base next * (w * 2 ^ 64))
+            (ap value made ∙ value-append digits [ digit ] ∙ ap (λ it. value digits + it * w) (value-one digit))
+        ∙ omega only (so_far, ap (λ it. it * w) cut))
+
+pub last_group : {digits new rest : List ℕ} {digit n : ℕ} (base : ℕ) → new ≡ digits ++ [ digit ]
+    → digit ≡ lowest_first base rest → digit < 2 ^ 64
+    → AreDigits digits × (value digits + lowest_first base rest * weight (length digits) ≡ n)
+    → AreDigits new × (value new ≡ n)
+last_group {digits} {digit = digit} base made is small (fit, so_far) =
+    (subst AreDigits (sym made) (digits_append fit (digits_one small)),
+      ap value made ∙ value-append digits [ digit ]
+        ∙ ap (λ it. value digits + it * weight (length digits)) (value-one digit ∙ is) ∙ so_far)
+
+bytes_whole : 256 ^ 8 ≡ 2 ^ 64
+bytes_whole = refl
+
+halves_whole : (2 ^ 32) ^ 2 ≡ 2 ^ 64
+halves_whole = refl
+
+pub bytes-of_bytes-loop-rest-init : needs.bytes-of_bytes-loop-rest-init-goal
+bytes-of_bytes-loop-rest-init known = no_digits _ known.with_capacity-digits.ensures.value
+
+pub bytes-of_bytes-loop-rest-preserved : needs.bytes-of_bytes-loop-rest-preserved-goal
+bytes-of_bytes-loop-rest-preserved known =
+    one_group 256 8 bytes_whole (omega only (known.loop-rest-test.is,
+        known.len-2.ensures.value)) known.push.ensures.value
+      known.eight.ensures.value known.index-rest.ensures.value known.eight.range known.loop-rest.invariant
+
+pub bytes-of_bytes-trim-requires : needs.bytes-of_bytes-trim-requires-goal
+bytes-of_bytes-trim-requires known =
+    (last_group 256 known.push-2.ensures.value known.few.ensures.value known.few.range known.loop-rest.invariant).0
+
+pub bytes-of_bytes-returns : needs.bytes-of_bytes-returns-goal
+bytes-of_bytes-returns known =
+    subst (Writes known.borrow-trim.new)
+      (last_group 256 known.push-2.ensures.value known.few.ensures.value known.few.range known.loop-rest.invariant).1
+      known.trim.ensures.value
+
+pub bytes-of_halves-loop-rest-init : needs.bytes-of_halves-loop-rest-init-goal
+bytes-of_halves-loop-rest-init known = no_digits _ known.with_capacity-digits.ensures.value
+
+two_halves : (rest : List ℕ) {a b : ℕ} → get_elem? rest 0 ≡ some a → get_elem? rest 1 ≡ some b
+    → a + b * 2 ^ 32 ≡ lowest_first (2 ^ 32) (take 2 rest)
+two_halves [] is _ = absurd (omega only ((found [] {i = 0} is).0))
+two_halves (x ∷ []) _ is = absurd (omega only ((found (x ∷ []) {i = 1} is).0))
+two_halves (x ∷ y ∷ rest) a_is b_is =
+    omega only ((found (x ∷ y ∷ rest) {i = 0} a_is).1, (found (x ∷ y ∷ rest) {i = 1} b_is).1)
+
+one_half : (rest : List ℕ) {a : ℕ} → get_elem? rest 0 ≡ some a → length rest < 2 → a ≡ lowest_first (2 ^ 32) rest
+one_half [] is _ = absurd (omega only ((found [] {i = 0} is).0))
+one_half (x ∷ []) a_is _ = omega only ((found (x ∷ []) {i = 0} a_is).1)
+one_half (x ∷ y ∷ rest) _ few = absurd (omega only (few))
+
+pub bytes-of_halves-loop-rest-preserved : needs.bytes-of_halves-loop-rest-preserved-goal
+bytes-of_halves-loop-rest-preserved known =
+    one_group (2 ^ 32) 2 halves_whole (omega only (known.loop-rest-test.is, known.len-2.ensures.value))
+      known.push.ensures.value (two_halves known.loop-rest.rest.now known.element-rest.is known.element-rest-2.is)
+      known.index-rest.ensures.value (omega only (known.ranges-rest.value, known.ranges-rest-2.value))
+      known.loop-rest.invariant
+
+all_halves : (known : needs.bytes-of_halves-known-15)
+    → AreDigits known.if-len-gt0.digits × (value known.if-len-gt0.digits ≡ lowest_first (2 ^ 32) known.args.halves.now)
+all_halves known =
+    let rest = known.loop-rest.rest.now in
+    let total = lowest_first (2 ^ 32) known.args.halves.now in
+    let (fit, so_far) = known.loop-rest.invariant in
+    subst (λ it. AreDigits it × (value it ≡ total)) refl
+      (elim known.if-len-gt0.branch [
+          inl way ↦
+            last_group (2 ^ 32) (way.digits-is ∙ way.push-then-len-gt0.ensures.value)
+              (one_half rest way.element-rest.is (omega only (known.loop-rest-test.is, known.len-2.ensures.value)))
+              (omega only (way.ranges-rest.value)) known.loop-rest.invariant
+        | inr way ↦
+            let none : lowest_first (2 ^ 32) rest ≡ 0 =
+              nothing rest (omega only (way.if-len-gt0.is, known.len-3.ensures.value)) in
+            (subst AreDigits (sym way.digits-is) fit,
+              ap value way.digits-is
+                ∙ omega only (so_far, ap (λ it. it * weight (length known.loop-rest.digits)) none))
+        ])
+  where
+    nothing : (xs : List ℕ) → length xs ≡ 0 → lowest_first (2 ^ 32) xs ≡ 0
+    nothing [] _ = refl
+    nothing (_ ∷ _) long = absurd (omega only (long))
+
+pub bytes-of_halves-trim-requires : needs.bytes-of_halves-trim-requires-goal
+bytes-of_halves-trim-requires known = (all_halves known).0
+
+pub bytes-of_halves-returns : needs.bytes-of_halves-returns-goal
+bytes-of_halves-returns known =
+    subst (Writes known.borrow-trim.new) (all_halves known.at-trim-requires).1 known.trim.ensures.value
+
+-- ---- Digits cut into a smaller base
+
+fits_again : (count n : ℕ) → n < 256 ^ suc count → n / 256 < 256 ^ count
+fits_again count n fits = (div-lt_iff_lt-mul (omega only)).1 (omega only (fits, pow-suc 256 count))
+
+bytes_of : (count n : ℕ) → n < 256 ^ count → lowest_first 256 (little_endian count n) ≡ n
+bytes_of zero n fits = omega only (fits, pow-zero 256)
+bytes_of (suc count) n fits = omega only (bytes_of count (n / 256) (fits_again count n fits), div-add-mod n 256)
+
+-- The digit `i` is cut into `few` digits, which go to the end.
+one_cut : {made new more xs : List ℕ} {i : ℕ} (base few : ℕ) → base ^ few ≡ 2 ^ 64
+    → new ≡ made ++ more → length more ≡ few → lowest_first base more ≡ get_or xs i 0
+    → (length made ≡ few * i) × (lowest_first base made ≡ value_below xs i)
+    → (length new ≡ few * (i + 1)) × (lowest_first base new ≡ value_below xs (i + 1))
+one_cut {made} {more = more} {xs} {i} base few whole is long cut (so_long, so_far) =
+    let place : base ^ length made ≡ weight i =
+      ap (λ n. base ^ n) so_long ∙ pow_groups base few i ∙ ap (λ it. it ^ i) whole ∙ sym (weight_def i) in
+    (ap length is ∙ length-append made more ∙ omega only (so_long, long),
+      ap (lowest_first base) is ∙ lowest-append base made more
+        ∙ omega only (so_far, ap (λ it. it * base ^ length made) cut, ap (λ it. get_or xs i 0 * it) place,
+            value_below-suc xs i))
+
+-- ---- No zeros at the top
+
+no_zeros_yet : (xs : List ℕ) {n : ℕ} → n ≡ length xs
+    → (n ≤ length xs) × ((i : ℕ) → n ≤ i → get_or xs i 0 ≡ 0)
+no_zeros_yet xs is = (omega only (is), λ i above. get_or-eq_default xs 0 {n = i} (omega only (is, above)))
+
+one_zero : (xs : List ℕ) {n x : ℕ} → 0 < n → get_elem? xs (n - 1) ≡ some x → x ≡ 0
+    → (n ≤ length xs) × ((i : ℕ) → n ≤ i → get_or xs i 0 ≡ 0)
+    → (n - 1 ≤ length xs) × ((i : ℕ) → n - 1 ≤ i → get_or xs i 0 ≡ 0)
+one_zero xs {n} more is none (inside, zeros) =
+    (omega only (inside), λ i above.
+      let cases : (i ≡ n - 1) ⊎ (n ≤ i) = omega only (above, more) in
+      elim cases [ inl here ↦ ap (λ it. get_or xs it 0) here ∙ (found xs is).1 ∙ none | inr past ↦ zeros i past ])
+
+cut_there : {xs new : List ℕ} {n v : ℕ} (base : ℕ) → new ≡ take n xs
+    → (n ≤ length xs) × ((i : ℕ) → n ≤ i → get_or xs i 0 ≡ 0)
+    → (0 < n → 0 < get_or xs (n - 1) 0) → lowest_first base xs ≡ v
+    → IsTrimmed new × (lowest_first base new ≡ v)
+cut_there {xs} {n = n} {v = v} base is (inside, zeros) top so_far =
+    subst (λ it. IsTrimmed it × (lowest_first base it ≡ v)) (sym is)
+      (trimmed-take xs n inside top, lowest-take base n xs zeros ∙ so_far)
+
+pub bytes-to_bytes-loop-i-init : needs.bytes-to_bytes-loop-i-init-goal
+bytes-to_bytes-loop-i-init known =
+    subst (λ it. 0 ≤ length known.args.digits.now × (length it ≡ 8 * 0)
+        × (lowest_first 256 it ≡ value_below known.args.digits.now 0)) (sym known.with_capacity-bytes.ensures.value)
+      (omega only, omega only, sym (value_below-zero known.args.digits.now))
+
+pub bytes-to_bytes-loop-i-preserved : needs.bytes-to_bytes-loop-i-preserved-goal
+bytes-to_bytes-loop-i-preserved known =
+    let (_, long, so_far) = known.loop-i.invariant in
+    let digits = known.args.digits.now in
+    let (inside, is) = found digits known.element-digits.is in
+    let d = known.element-digits.value in
+    let made = one_cut 256 8 bytes_whole (added known.extend_from_slice.ensures.value
+        ∙ ap (λ it. known.loop-i.bytes ++ it) known.to_le_bytes.ensures.value)
+        refl (bytes_of 8 d known.ranges-digits.value ∙ sym is) (long, so_far) in
+    rw known.i.is (omega only (inside), made.0, made.1)
+
+pub constant-to_bytes_whole-loop-i-init : needs.constant-to_bytes_whole-loop-i-init-goal
+constant-to_bytes_whole-loop-i-init known =
+    subst (λ it. 0 ≤ length known.args.digits.now × (length it ≡ 8 * 0)
+        × (lowest_first 256 it ≡ value_below known.args.digits.now 0)) (sym known.with_capacity-bytes.ensures.value)
+      (omega only, omega only, sym (value_below-zero known.args.digits.now))
+
+pub constant-to_bytes_whole-loop-i-preserved : needs.constant-to_bytes_whole-loop-i-preserved-goal
+constant-to_bytes_whole-loop-i-preserved known =
+    let (_, long, so_far) = known.loop-i.invariant in
+    let digits = known.args.digits.now in
+    let (inside, is) = found digits known.element-digits.is in
+    let d = known.element-digits.value in
+    let made = one_cut 256 8 bytes_whole (added known.extend_from_slice.ensures.value
+        ∙ ap (λ it. known.loop-i.bytes ++ it) known.to_le_bytes.ensures.value)
+        refl (bytes_of 8 d known.ranges-digits.value ∙ sym is) (long, so_far) in
+    rw known.i.is (omega only (inside), made.0, made.1)
+
+pub bytes-to_bytes-loop-count-init : needs.bytes-to_bytes-loop-count-init-goal
+bytes-to_bytes-loop-count-init known = no_zeros_yet known.loop-i.bytes known.len-count.ensures.value
+
+pub bytes-to_bytes-loop-count-preserved : needs.bytes-to_bytes-loop-count-preserved-goal
+bytes-to_bytes-loop-count-preserved known =
+    rw known.count-2.is (one_zero known.loop-i.bytes known.if-count-gt0.is
+      (ap (λ xs. get_elem? xs (known.loop-count.count - 1)) (sym known.deref.ensures.value) ∙ known.element-value.is)
+      known.if-deref-eq0.is known.loop-count.invariant)
+
+pub bytes-to_bytes-returns : needs.bytes-to_bytes-returns-goal
+bytes-to_bytes-returns known =
+    let xs = known.loop-i.bytes in
+    let (within, _, so_far) = known.loop-i.invariant in
+    let digits = known.args.digits.now in
+    let all : lowest_first 256 xs ≡ value digits =
+      so_far ∙ ap (value_below digits) (omega only (within, known.loop-i-test.is, known.len.ensures.value)) in
+    let top : 0 < known.loop-count.count → 0 < get_or xs (known.loop-count.count - 1) 0 =
+      λ more. elim known.not-then-count-gt0.branch [
+        inl way ↦ absurd (omega only (more, way.if-count-gt0.is))
+      | inr way ↦
+          let is = (found xs (ap (λ xs. get_elem? xs (known.loop-count.count - 1)) (sym way.deref.ensures.value)
+            ∙ way.element-value.is)).1 in
+          omega only (is, way.if-deref-eq0.is)
+      ] in
+    cut_there 256 known.truncate.ensures.keeps known.loop-count.invariant top all
+
+pub bytes-to_halves-loop-i-init : needs.bytes-to_halves-loop-i-init-goal
+bytes-to_halves-loop-i-init known =
+    subst (λ it. 0 ≤ length known.args.digits.now × (length it ≡ 2 * 0)
+        × (lowest_first (2 ^ 32) it ≡ value_below known.args.digits.now 0))
+            (sym known.with_capacity-halves.ensures.value)
+      (omega only, omega only, sym (value_below-zero known.args.digits.now))
+
+pub bytes-to_halves-loop-i-preserved : needs.bytes-to_halves-loop-i-preserved-goal
+bytes-to_halves-loop-i-preserved known =
+    let (_, long, so_far) = known.loop-i.invariant in
+    let digits = known.args.digits.now in
+    let (inside, is) = found digits known.element-digits.is in
+    let d = known.element-digits.value in
+    let low = d % 2 ^ 32 in
+    let high = d / 2 ^ 32 in
+    let both : known.borrow-push-2.new ≡ known.loop-i.halves ++ (low ∷ high ∷ []) =
+      known.push-2.ensures.value ∙ ap (λ it. it ++ [ high ]) known.push.ensures.value
+      ∙ append_assoc known.loop-i.halves [ low ] [ high ] in
+    let made = one_cut (2 ^ 32) 2 halves_whole both refl (omega only (div-add-mod d (2 ^ 32), is)) (long, so_far) in
+    rw known.i.is (omega only (inside), made.0, made.1)
+
+pub bytes-to_halves-loop-count-init : needs.bytes-to_halves-loop-count-init-goal
+bytes-to_halves-loop-count-init known = no_zeros_yet known.loop-i.halves known.len-count.ensures.value
+
+pub bytes-to_halves-loop-count-preserved : needs.bytes-to_halves-loop-count-preserved-goal
+bytes-to_halves-loop-count-preserved known =
+    rw known.count-2.is (one_zero known.loop-i.halves known.if-count-gt0.is
+      (ap (λ xs. get_elem? xs (known.loop-count.count - 1)) (sym known.deref.ensures.value) ∙ known.element-value.is)
+      known.if-deref-eq0.is known.loop-count.invariant)
+
+pub bytes-to_halves-returns : needs.bytes-to_halves-returns-goal
+bytes-to_halves-returns known =
+    let xs = known.loop-i.halves in
+    let (within, _, so_far) = known.loop-i.invariant in
+    let digits = known.args.digits.now in
+    let all : lowest_first (2 ^ 32) xs ≡ value digits =
+      so_far ∙ ap (value_below digits) (omega only (within, known.loop-i-test.is, known.len.ensures.value)) in
+    let top : 0 < known.loop-count.count → 0 < get_or xs (known.loop-count.count - 1) 0 =
+      λ more. elim known.not-then-count-gt0.branch [
+        inl way ↦ absurd (omega only (more, way.if-count-gt0.is))
+      | inr way ↦
+          let is = (found xs (ap (λ xs. get_elem? xs (known.loop-count.count - 1)) (sym way.deref.ensures.value)
+            ∙ way.element-value.is)).1 in
+          omega only (is, way.if-deref-eq0.is)
+      ] in
+    cut_there (2 ^ 32) known.truncate.ensures.keeps known.loop-count.invariant top all

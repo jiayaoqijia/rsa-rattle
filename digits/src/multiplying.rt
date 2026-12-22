@@ -1,0 +1,214 @@
+// Copyright 2026 The num-bigint-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Products: long multiplication, and Karatsuba's way for long factors.
+
+use crate::adding::{add_at, subtract_at};
+use crate::comparing::trim;
+use crate::count;
+
+ghost { from native.List use drop, take };
+
+/// With fewer digits than this in the shorter factor, long multiplication is faster.
+const KARATSUBA: usize = 32;
+
+/// Adds `x * y`, moved up by `at` digits, to as many digits as `x` has. It gives the digit that is carried out.
+#[inline]
+pub(crate) fn add_product(digits: &mut [u64], at: usize, x: &[u64], y: u64) -> u64
+    requires are_digits { specs.AreDigits digits.old × specs.AreDigits x.now }
+    requires room { at + length x.now ≤ length digits.old }
+    ensures stays { specs.Stays digits.old digits.new at (at + length x.now) }
+    ensures {
+        specs.value_below digits.new (at + length x.now) + result * specs.weight (at + length x.now)
+            ≡ specs.value_below digits.old (at + length x.now) + specs.value x.now * y * specs.weight at
+    }
+{
+    let mut carry = 0;
+    let mut i = 0;
+    while i < x.len() {
+        let (low, high) = x[i].carrying_mul_add(y, digits[at + i], carry);
+        digits[at + i] = low;
+        carry = high;
+        i += 1;
+    }
+    carry
+}
+
+/// `x * y`
+pub fn product(x: &[u64], y: &[u64]) -> Vec<u64>
+    requires { specs.AreDigits x.now × specs.AreDigits y.now }
+    ensures { specs.Writes result (specs.value x.now * specs.value y.now) }
+{
+    let mut out = vec![0; count(x) + count(y)];
+    multiply(&mut out, x, y);
+    trim(&mut out);
+    out
+}
+
+/// Writes `x * y` to `out`, which has just enough digits, all of them 0.
+pub fn multiply(out: &mut [u64], x: &[u64], y: &[u64])
+    requires are_digits { specs.AreDigits x.now × specs.AreDigits y.now }
+    requires room { (length out.old ≡ length x.now + length y.now) × (length out.old ≤ 2 ^ 58) }
+    requires zeros { specs.AreZeros out.old }
+    ensures keeps { specs.Keeps out.old out.new }
+    ensures { specs.value out.new ≡ specs.value x.now * specs.value y.now }
+{
+    if x.len() < y.len() {
+        multiply_long(out, y, x);
+    } else {
+        multiply_long(out, x, y);
+    }
+}
+
+/// The same, where `x` has as many digits as `y` or more.
+fn multiply_long(out: &mut [u64], x: &[u64], y: &[u64])
+    requires are_digits { specs.AreDigits x.now × specs.AreDigits y.now }
+    requires order { length y.now ≤ length x.now }
+    requires room { (length out.old ≡ length x.now + length y.now) × (length out.old ≤ 2 ^ 58) }
+    requires zeros { specs.AreZeros out.old }
+    ensures keeps { specs.Keeps out.old out.new }
+    ensures { specs.value out.new ≡ specs.value x.now * specs.value y.now }
+{
+    if y.len() < KARATSUBA {
+        multiply_rows(out, x, y);
+        return;
+    }
+    let half = x.len() - x.len() / 2;
+    let (x_low, x_high) = x.split_at(half);
+    if y.len() <= half {
+        multiply(&mut out[..half + y.len()], x_low, y);
+        let mut upper = vec![0; x_high.len() + y.len()];
+        multiply(&mut upper, x_high, y);
+        add_at(out, half, &upper);
+        return;
+    }
+
+    // The digits in the middle are low * low + high * high - (low - high) * (low - high).
+    let (y_low, y_high) = y.split_at(half);
+    multiply(&mut out[..2 * half], x_low, y_low);
+    multiply(&mut out[2 * half..], x_high, y_high);
+    let (x_apart, x_is_less) = apart(x_low, x_high);
+    let (y_apart, y_is_less) = apart(y_low, y_high);
+    let mut cross = vec![0; 2 * half];
+    multiply(&mut cross, &x_apart, &y_apart);
+    add_middle(out, half, &cross, x_is_less == y_is_less);
+}
+
+/// Adds `low + high - cross`, or `low + high + cross`, moved up by `half` digits. `low` is the number in the first
+/// `2 * half` digits, and `high` the one in the others.
+fn add_middle(out: &mut [u64], half: usize, cross: &[u64], takes_away: bool)
+    requires are_digits { specs.AreDigits out.old × specs.AreDigits cross.now }
+    requires lengths {
+        (2 * half ≤ length out.old) × (length out.old ≤ 4 * half) × (length cross.now ≤ 2 * half) × (half ≤ 2 ^ 58)
+    }
+    requires enough {
+        takes_away ≡ true
+          → specs.value cross.now
+            ≤ specs.value (take (2 * half) out.old) + specs.value (drop (2 * half) out.old)
+    }
+    requires fits {
+        specs.value out.old
+          + specs.middle takes_away (specs.value (take (2 * half) out.old)) (specs.value (drop (2 * half) out.old))
+              (specs.value cross.now)
+            * specs.weight half
+          < specs.weight (length out.old)
+    }
+    ensures keeps { specs.Keeps out.old out.new }
+    ensures {
+        specs.value out.new
+          ≡ specs.value out.old
+            + specs.middle takes_away (specs.value (take (2 * half) out.old)) (specs.value (drop (2 * half) out.old))
+                (specs.value cross.now)
+              * specs.weight half
+    }
+{
+    let middle = between(&out[..2 * half], &out[2 * half..], cross, takes_away);
+    add_at(out, half, &middle);
+}
+
+/// `low + high - cross`, or `low + high + cross`.
+fn between(low: &[u64], high: &[u64], cross: &[u64], takes_away: bool) -> Vec<u64>
+    requires are_digits { specs.AreDigits low.now × specs.AreDigits high.now × specs.AreDigits cross.now }
+    requires lengths {
+        (length high.now ≤ length low.now) × (length cross.now ≤ length low.now) × (length low.now ≤ 2 ^ 59)
+    }
+    requires enough { takes_away ≡ true → specs.value cross.now ≤ specs.value low.now + specs.value high.now }
+    ensures {
+        specs.Writes result
+            (specs.middle takes_away (specs.value low.now) (specs.value high.now) (specs.value cross.now))
+    }
+{
+    let mut sum = with_zero(low);
+    add_at(&mut sum, 0, high);
+    if takes_away {
+        subtract_at(&mut sum, 0, cross);
+    } else {
+        add_at(&mut sum, 0, cross);
+    }
+    trim(&mut sum);
+    sum
+}
+
+/// A copy with a 0 at the top.
+pub(crate) fn with_zero(digits: &[u64]) -> Vec<u64>
+    requires { specs.AreDigits digits.now × (length digits.now ≤ 2 ^ 59) }
+    ensures {
+        specs.AreDigits result × (length result ≡ length digits.now + 1) × (specs.value result ≡ specs.value digits.now)
+    }
+{
+    let mut copy = Vec::with_capacity(digits.len() + 1);
+    copy.extend_from_slice(digits);
+    copy.push(0);
+    copy
+}
+
+/// A row for each digit of `y`.
+pub(crate) fn multiply_rows(out: &mut [u64], x: &[u64], y: &[u64])
+    requires are_digits { specs.AreDigits x.now × specs.AreDigits y.now }
+    requires room { length out.old ≡ length x.now + length y.now }
+    requires zeros { specs.AreZeros out.old }
+    ensures keeps { specs.Keeps out.old out.new }
+    ensures { specs.value out.new ≡ specs.value x.now * specs.value y.now }
+{
+    let mut i = 0;
+    while i < y.len() {
+        let carry = add_product(out, i, x, y[i]);
+        out[i + x.len()] = carry;
+        i += 1;
+    }
+}
+
+/// How far `a` and `b` are apart, and whether `a` is less. It has as many digits as `a`.
+fn apart(a: &[u64], b: &[u64]) -> (Vec<u64>, bool)
+    requires { specs.AreDigits a.now × specs.AreDigits b.now × (length b.now ≤ length a.now) }
+    ensures are_digits { specs.AreDigits result.0 × (length result.0 ≡ length a.now) }
+    ensures {
+        cond result.1
+          (specs.value result.0 + specs.value a.now ≡ specs.value b.now)
+          (specs.value result.0 + specs.value b.now ≡ specs.value a.now)
+    }
+{
+    let mut digits = a.to_vec();
+    if subtract_at(&mut digits, 0, b) {
+        negate(&mut digits);
+        (digits, true)
+    } else {
+        (digits, false)
+    }
+}
+
+/// What is missing up to a 1 above the top digit.
+fn negate(digits: &mut [u64])
+    requires { specs.AreDigits digits.old × (0 < specs.value digits.old) }
+    ensures keeps { specs.Keeps digits.old digits.new }
+    ensures { specs.value digits.new + specs.value digits.old ≡ specs.weight (length digits.old) }
+{
+    let mut borrow = false;
+    let mut i = 0;
+    while i < digits.len() {
+        let (left, under) = 0u64.borrowing_sub(digits[i], borrow);
+        digits[i] = left;
+        borrow = under;
+        i += 1;
+    }
+}

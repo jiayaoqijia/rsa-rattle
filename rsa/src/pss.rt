@@ -1,0 +1,168 @@
+// Copyright 2026 The rsa-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! RSASSA-PSS, RFC 8017 sections 8.1 and 9.1.
+
+use std::marker::Model;
+
+use crate::boxed::BoxedUint;
+use crate::hash::Hash;
+use crate::key::{PrivateKey, PublicKey};
+use crate::mgf::{all_zero, clear_top, mgf1, xor, zeros_first};
+use crate::{Error, Result};
+
+ghost { from native.Bool use eqb, ltb };
+
+/// The scheme: the hash, and the length of the salt. Without a length, `verify` finds it.
+#[derive(Clone, Copy)]
+pub struct Pss {
+    pub hash: Hash,
+    pub salt_len: Option<usize>,
+}
+
+impl Model for Pss {
+    ghost Value = { types.hash-Hash × Option ℕ };
+    ghost Pss = { λ hash salt_len. (hash, salt_len) };
+}
+
+/// H = Hash(0x00 00 00 00 00 00 00 00 || mHash || salt)
+fn pss_h(hash: Hash, m_hash: &[u8], salt: &[u8]) -> Vec<u8>
+    ensures { result ≡ specs.pss_h hash m_hash.now salt.now }
+{
+    let mut input = vec![0; 8];
+    input.extend_from_slice(m_hash);
+    input.extend_from_slice(salt);
+    hash.digest(&input)
+}
+
+/// EMSA-PSS-ENCODE from step 4 on, into `len` bytes, for `bits` bits.
+fn encode(hash: Hash, m_hash: &[u8], salt: &[u8], len: usize, bits: usize) -> Vec<u8>
+    requires { (specs.hash_len hash + length salt.now + 2 ≤ len) × (len < 2 ^ 48) × (bits ≤ 8 * len) × (8 * len - bits ≤ 8) }
+    ensures { result ≡ specs.pss_em hash m_hash.now salt.now len bits }
+{
+    let h_len = hash.output_size();
+    let h = pss_h(hash, m_hash, salt);
+    let mut db = vec![0; len - salt.len() - h_len - 2];
+    db.push(1);
+    db.extend_from_slice(salt);
+    let mut em = xor(&db, &mgf1(hash, &h, len - h_len - 1));
+    clear_top(&mut em, 8 * len - bits);
+    em.extend_from_slice(&h);
+    em.push(0xbc);
+    em
+}
+
+/// Where the salt begins in DB, by step 10 of section 9.1.2.
+fn salt_start(db: &[u8], salt_len: Option<usize>) -> Option<usize>
+    requires { 0 < length db.now }
+    ensures { result ≡ specs.salt_start db.now salt_len }
+{
+    match salt_len {
+        Some(salt_len) => {
+            if salt_len >= db.len() {
+                return None;
+            }
+            let zeros = db.len() - salt_len - 1;
+            if all_zero(&db[..zeros]) && db[zeros] == 1 { Some(db.len() - salt_len) } else { None }
+        }
+        None => {
+            let zeros = zeros_first(db);
+            if zeros < db.len() && db[zeros] == 1 { Some(zeros + 1) } else { None }
+        }
+    }
+}
+
+/// EMSA-PSS-VERIFY from step 3 on, for EM of `bits` bits.
+fn consistent(hash: Hash, m_hash: &[u8], em: &[u8], bits: usize, salt_len: Option<usize>) -> bool
+    requires { (length em.now < 2 ^ 48) × (bits ≤ 8 * length em.now) × (8 * length em.now - bits ≤ 8) }
+    ensures { (result ≡ true) ↔ specs.PssConsistent hash m_hash.now em.now bits salt_len }
+{
+    let len = em.len();
+    let h_len = hash.output_size();
+    let least = match salt_len {
+        Some(s) => match s.checked_add(h_len + 2) {
+            Some(least) => least,
+            None => return false,
+        },
+        None => h_len + 2,
+    };
+    if len < least {
+        return false;
+    }
+    if em[len - 1] != 0xbc {
+        return false;
+    }
+    let cleared = 8 * len - bits;
+    if em[0] as u32 >= 1u32 << (8 - cleared) {
+        return false;
+    }
+    let h = &em[len - h_len - 1..len - 1];
+    let mut db = xor(&em[..len - h_len - 1], &mgf1(hash, h, len - h_len - 1));
+    clear_top(&mut db, cleared);
+    match salt_start(&db, salt_len) {
+        Some(start) => pss_h(hash, m_hash, &db[start..]) == h,
+        None => false,
+    }
+}
+
+impl Pss {
+    /// The scheme with a salt as long as a digest.
+    pub fn new(hash: Hash) -> Pss
+        ensures { result ≡ (hash, Some (specs.hash_len hash)) }
+    {
+        Pss { hash, salt_len: Some(hash.output_size()) }
+    }
+
+    /// The scheme with a salt of `len` bytes.
+    pub fn new_with_salt(hash: Hash, len: usize) -> Pss
+        ensures { result ≡ (hash, Some len) }
+    {
+        Pss { hash, salt_len: Some(len) }
+    }
+
+    /// Checks the signature of the digest, by RFC 8017 section 8.1.2.
+    pub fn verify(&self, key: &PublicKey, hashed: &[u8], sig: &[u8]) -> Result<()>
+        ensures {
+            (result ≡ Ok tt)
+              ↔ specs.PssAccepts self.now.0 key.now.0 key.now.1 key.now.2 hashed.now sig.now self.now.1
+        }
+        ensures { (result ≡ Ok tt) ⊎ (result ≡ Err types.Verification) }
+    {
+        if hashed.len() != self.hash.output_size() {
+            return Err(Error::Verification);
+        }
+        if sig.len() != key.size() {
+            return Err(Error::Verification);
+        }
+        let s = BoxedUint::from_be_slice_vartime(sig);
+        if !s.less_than(key.n()) {
+            return Err(Error::Verification);
+        }
+        let m = s.pow_mod(key.e(), key.n());
+        let bits = key.bits - 1;
+        let em = match m.to_octets((bits + 7) / 8) {
+            Some(em) => em,
+            None => return Err(Error::Verification),
+        };
+        if consistent(self.hash, hashed, &em, bits, self.salt_len) { Ok(()) } else { Err(Error::Verification) }
+    }
+
+    /// The signature of the digest with the given salt, by RFC 8017 section 8.1.1. The Rust crate takes the salt
+    /// from a random generator, and can blind the key; this port does neither. The length of the salt is that of
+    /// `salt`.
+    pub fn sign_with_salt(&self, key: &PrivateKey, hashed: &[u8], salt: &[u8]) -> Result<Vec<u8>>
+        ensures { result ≡ specs.pss_sign self.now.0 key.now.0 key.now.1 key.now.2 key.now.3 hashed.now salt.now }
+    {
+        let h_len = self.hash.output_size();
+        if hashed.len() != h_len {
+            return Err(Error::InputNotHashed);
+        }
+        let bits = key.public.bits - 1;
+        let len = (bits + 7) / 8;
+        if len < h_len + salt.len() + 2 {
+            return Err(Error::Internal);
+        }
+        let em = encode(self.hash, hashed, salt, len, bits);
+        key.sign_number(&BoxedUint::from_be_slice_vartime(&em))
+    }
+}

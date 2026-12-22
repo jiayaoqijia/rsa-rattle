@@ -1,0 +1,75 @@
+// Copyright 2026 The num-bigint-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Many divisions by the same digit, with products. This is close to algorithm 4 of Möller and Granlund, "Improved
+//! division by invariant integers", but the quotient is made right by a loop.
+
+use std::marker::Model;
+
+pub(crate) const TWO_64: u128 = 0x1_0000_0000_0000_0000;
+
+/// A digit to divide by, which isn't 0.
+pub struct Divisor {
+    divisor: u64,
+    bits: u32,
+    // `divisor * 2^bits`, whose top bit is 1.
+    shifted: u64,
+    // `2^128 / shifted - 2^64`, or a little less.
+    inverse: u64,
+
+    ghost is_shifted: { (bits < 64) × (shifted ≡ divisor * 2 ^ bits) × (2 ^ 63 ≤ shifted) },
+    ghost is_inverse: { (inverse + 2 ^ 64) * shifted < 2 ^ 128 },
+}
+
+impl Model for Divisor {
+    ghost Value = { ℕ };
+    ghost Divisor = { λ divisor bits shifted inverse. divisor };
+}
+
+impl Drop for Divisor {
+    fn drop(&mut self);
+}
+
+impl Divisor {
+    pub fn new(divisor: u64) -> Divisor
+        requires { 0 < divisor }
+        ensures { result ≡ divisor }
+    {
+        let bits = divisor.leading_zeros();
+        let shifted = divisor << bits;
+        let inverse = (u128::MAX / shifted as u128 - TWO_64) as u64;
+        Divisor { divisor, bits, shifted, inverse }
+    }
+
+    /// `(high * 2^64 + low) / divisor`, and the rest.
+    #[inline]
+    pub fn divide(&self, high: u64, low: u64) -> (u64, u64)
+        requires { high < self.now }
+        ensures { (result.0 * self.now + result.1 ≡ high * 2 ^ 64 + low) × (result.1 < self.now) }
+    {
+        let above = high << self.bits | low >> 1 >> (63 - self.bits);
+        let (quotient, rest) = divide_by_inverse(above, low << self.bits, self.shifted, self.inverse);
+        (quotient, rest >> self.bits)
+    }
+}
+
+/// `(high * 2^64 + low) / divisor`, and the rest. The product with `inverse` gives the quotient, or a little less.
+#[inline]
+fn divide_by_inverse(high: u64, low: u64, divisor: u64, inverse: u64) -> (u64, u64)
+    requires { (high < divisor) × (2 ^ 63 ≤ divisor) × ((inverse + 2 ^ 64) * divisor < 2 ^ 128) }
+    ensures { (result.0 * divisor + result.1 ≡ high * 2 ^ 64 + low) × (result.1 < divisor) }
+{
+    let whole = high as u128 * TWO_64 + low as u128;
+    let divisor = divisor as u128;
+    let mut quotient = ((inverse as u128 * high as u128 + whole) / TWO_64) as u64;
+    let mut rest = whole - quotient as u128 * divisor;
+    // Once is common, and has no branch. More is rare.
+    let is_more = rest >= divisor;
+    quotient += is_more as u64;
+    rest -= if is_more { divisor } else { 0 };
+    while rest >= divisor {
+        quotient += 1;
+        rest -= divisor;
+    }
+    (quotient, rest as u64)
+}

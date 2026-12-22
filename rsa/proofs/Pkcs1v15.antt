@@ -1,0 +1,88 @@
+-- Copyright 2026 The rsa-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- RSASSA-PKCS1-v1_5.
+from RattleGenerated.Prelude use ThisTarget
+mod Pkcs1v15 {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.rsa.crate.needs {𝓁} as needs
+use Rattle.rsa.specs as specs
+from Rattle.rsa.specs.Lemmas.Bytes use appended
+from RattleGenerated.Prelude use false, inl, inr, true
+from Rattle.core.specs.Lemmas.Auto use auto, with_lists
+from native.Bool use ltb
+from native.Nat use mod-lt
+from native.List use length, length-append, replicate
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub pkcs1v15-pad-returns : needs.pkcs1v15-pad-returns-goal
+pkcs1v15-pad-returns known =
+    let prefix = known.args.prefix.now in
+    let hashed = known.args.hashed.now in
+    let ps = known.vec!from_zero-ps.result in
+    let count : ((known.args.k - known.vec!len.result) - known.vec!len-2.result) - 3 ≡ known.args.k - length (prefix ++ hashed) - 3 =
+      omega only (known.vec!len.ensures.value, known.vec!len-2.ensures.value, length-append prefix hashed) in
+    let ps_is : ps ≡ replicate (known.args.k - length (prefix ++ hashed) - 3) 255 =
+      known.vec!from_zero-ps.ensures.elements ∙ ap (λ c. replicate c 255) count in
+    appended known.extend_from_slice-2.ensures.value
+      ∙ ap (λ it. it ++ hashed) (appended known.extend_from_slice.ensures.value)
+      ∙ ap (λ it. (it ++ prefix) ++ hashed) known.push.ensures.value
+      ∙ ap (λ it. ((it ++ [ 0 ]) ++ prefix) ++ hashed) known.append.ensures.elements
+      ∙ ap (λ it. (((it ++ ps) ++ [ 0 ]) ++ prefix) ++ hashed) known.vec!from_array-em.ensures.value
+      ∙ ap (λ it. ((((0 ∷ 1 ∷ []) ++ it) ++ [ 0 ]) ++ prefix) ++ hashed) ps_is
+      ∙ grind only (append_assoc)
+
+pub pkcs1v15-impl-Pkcs1v15Sign-verify-returns-clause-accepts :
+    needs.pkcs1v15-impl-Pkcs1v15Sign-verify-returns-clause-accepts-goal
+pkcs1v15-impl-Pkcs1v15Sign-verify-returns-clause-accepts known =
+    let hashed = known.args.hashed.now in
+    let prefix = known.fields_of-self.prefix in
+    let n = known.n-2.result.now in
+    let k = known.size-k.result in
+    let m = known.pow_mod-m.result in
+    let hashed_ok : specs.not_hashed known.args.self.now.0 hashed ≡ false =
+      elim known.after-match-hash_len.branch [
+        inl way ↦ grind (known.fields_of-self.is, way.in-Some.is, way.if-len-len.is, way.len.ensures.value)
+      | inr way ↦ grind (known.fields_of-self.is, way.in-None.is)
+      ] in
+    let t_is : known.args.self.now.1 ++ hashed ≡ known.deref.result.now ++ hashed =
+      grind (with_lists, known.fields_of-self.is, known.deref.ensures.value) in
+    let m_below : m < n =
+      subst (λ it. it < n) (sym known.pow_mod-m.ensures.value) (mod-lt _ (omega only (known.n-2.ensures.odd))) in
+    let small : ltb m (256 ^ k) ≡ true = grind only (m_below, known.n-2.ensures.fits, known.size-k.ensures.value) in
+    let em_is : known.in-Some-to_octets.field-0 ≡ specs.i2osp m k =
+      grind (known.in-Some-to_octets.is, known.to_octets.ensures.value, small) in
+    let sides : (length known.args.sig.now ≡ specs.octets known.args.key.now.2)
+        × (specs.os2ip known.args.sig.now < known.args.key.now.0)
+        × (length (known.args.self.now.1 ++ hashed) + 11 ≤ specs.octets known.args.key.now.2) =
+      (grind (known.len-2.ensures.value, known.if-len-k.is, known.size-k.ensures.value),
+       grind (known.from_be_slice_vartime-s.ensures.value, known.less_than.ensures.value, known.if-not-less_than.is,
+         known.n.ensures.value),
+       grind (t_is, length-append, known.deref.ensures.value, known.len-else-k-len.ensures.value,
+         known.len-else-k-len-2.ensures.value, known.if-k-lt11.is, known.if-k-len-else-k-len.is,
+         known.size-k.ensures.value)) in
+    let rsa_is : specs.rsa (specs.os2ip known.args.sig.now) known.args.key.now.1 known.args.key.now.0 ≡ m =
+      grind (known.pow_mod-m.ensures.value, known.from_be_slice_vartime-s.ensures.value, known.e.ensures.value,
+        known.n-2.ensures.value) in
+    let k_is : k ≡ specs.octets known.args.key.now.2 = known.size-k.ensures.value in
+    let pad_is : known.pad.result ≡ specs.pkcs1v15_em (known.args.self.now.1 ++ hashed) k =
+      known.pad.ensures.value ∙ ap (λ it. specs.pkcs1v15_em it k) (sym t_is) in
+    elim known.if-eq.branch [
+      inl way ↦
+        let same : known.in-Some-to_octets.field-0 ≡ known.pad.result =
+          grind (with_lists, known.eq.ensures.value, way.if-eq.is) in
+        ((λ _. (hashed_ok, (sides.0, sides.1, sides.2,
+            ap (λ x. specs.i2osp x (specs.octets known.args.key.now.2)) rsa_is
+              ∙ ap (specs.i2osp m) (sym k_is) ∙ sym em_is ∙ same ∙ pad_is
+              ∙ ap (specs.pkcs1v15_em (known.args.self.now.1 ++ hashed)) k_is))),
+         λ _. way.value-is)
+    | inr way ↦
+        (λ bad. absurd (grind only (bad, way.value-is)),
+         λ yes.
+           let same : known.in-Some-to_octets.field-0 ≡ known.pad.result =
+             em_is ∙ ap (specs.i2osp m) k_is ∙ ap (λ x. specs.i2osp x (specs.octets known.args.key.now.2)) (sym rsa_is)
+               ∙ yes.1.3 ∙ ap (specs.pkcs1v15_em (known.args.self.now.1 ++ hashed)) (sym k_is) ∙ sym pad_is in
+           absurd (grind (with_lists, known.eq.ensures.value, way.if-eq.is, same)))
+    ]

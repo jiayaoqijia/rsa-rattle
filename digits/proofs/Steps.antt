@@ -1,0 +1,129 @@
+-- Copyright 2026 The num-bigint-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What a loop over the digits does in one step, going up or going down.
+
+from Prim.Native.Nat use bit_or, suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.digits.specs use value, value_below, weight
+from Rattle.digits.specs.Lemmas.Values use
+    quotient_is, set_below, value-set, value_below-suc, value_below-zero, weight-suc, weight-zero
+from native.Bits use bit_or_comm, mul-two-pow-bit_or, two-pow-pos
+from native.List use get_or, get_or-set_same, length, set
+from native.Nat use
+    div-add-mod, div-div-eq-div-mul, div-lt_iff_lt-mul, mod-lt, mod-mul-mod, mul-lt-mul_of_pos_right, mul-le-mul_right,
+    pow-add
+from std.List use List
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+-- ---- Numbers
+
+-- The two parts of 2^64.
+pub parts : (bits : ℕ) → bits ≤ 64 → 2 ^ bits * 2 ^ (64 - bits) ≡ 2 ^ 64
+parts bits few = sym (pow-add 2 bits (64 - bits)) ∙ ap (λ it. 2 ^ it) {y = 64} (omega only few)
+
+-- The low part of a digit moves up, and the high part is cut off.
+pub cut_off : (d bits : ℕ) → bits ≤ 64
+    → (d * 2 ^ bits % 2 ^ 64 ≡ d % 2 ^ (64 - bits) * 2 ^ bits)
+      × (d / 2 ^ (64 - bits) * 2 ^ 64 + d * 2 ^ bits % 2 ^ 64 ≡ d * 2 ^ bits)
+cut_off d bits few =
+    let rest = 2 ^ (64 - bits) in
+    let whole = div-add-mod d rest in
+    let small = mul-lt-mul_of_pos_right {k = 2 ^ bits} (mod-lt d (two-pow-pos (64 - bits))) (two-pow-pos bits) in
+    let split : d / rest * 2 ^ 64 + d % rest * 2 ^ bits ≡ d * 2 ^ bits =
+      omega only (ap (λ it. it * 2 ^ bits) whole, ap (λ it. d / rest * it) (parts bits few)) in
+    let small_too : d % rest * 2 ^ bits < 2 ^ 64 = omega only (small, parts bits few) in
+    let is = quotient_is (d / rest) (d % rest * 2 ^ bits) (2 ^ 64) split small_too in
+    (sym is.1, omega only (split, is.1))
+
+-- `digit << bits | carry`, and the bits that go to the next digit.
+pub shifted_up : (d bits carry : ℕ) → d < 2 ^ 64 → bits < 64 → carry < 2 ^ bits
+    → let low = bit_or (d * 2 ^ bits % 2 ^ 64) carry in
+      let high = d / 2 ^ 1 / 2 ^ (63 - bits) in
+      (low + high * 2 ^ 64 ≡ d * 2 ^ bits + carry) × (high < 2 ^ bits) × (low < 2 ^ 64)
+shifted_up d bits carry small few fits =
+    let (low, whole) = cut_off d bits (omega only few) in
+    let joined : bit_or (d * 2 ^ bits % 2 ^ 64) carry ≡ d * 2 ^ bits % 2 ^ 64 + carry =
+      ap (λ it. bit_or it carry) low ∙ mul-two-pow-bit_or bits (d % 2 ^ (64 - bits)) carry fits
+      ∙ ap (λ it. it + carry) (sym low) in
+    let two : 2 ^ 1 * 2 ^ (63 - bits) ≡ 2 ^ (64 - bits) =
+      sym (pow-add 2 1 (63 - bits)) ∙ ap (λ it. 2 ^ it) (omega only few) in
+    let high : d / 2 ^ 1 / 2 ^ (63 - bits) ≡ d / 2 ^ (64 - bits) =
+      div-div-eq-div-mul d (2 ^ 1) (2 ^ (63 - bits)) ∙ ap (λ it. d / it) two in
+    let below : d / 2 ^ (64 - bits) < 2 ^ bits =
+      (div-lt_iff_lt-mul (two-pow-pos (64 - bits))).1 (omega only (small, parts bits (omega only few))) in
+    let room : suc (d % 2 ^ (64 - bits)) * 2 ^ bits ≤ 2 ^ (64 - bits) * 2 ^ bits =
+      mul-le-mul_right (2 ^ bits) (mod-lt d (two-pow-pos (64 - bits))) in
+    rw (joined, high)
+      (omega only (whole), below, omega only (low, room, fits, parts bits (omega only few)))
+
+-- `digit >> bits | above`, and the bits that go to the digit below.
+pub shifted_down : (d bits rest : ℕ) → d < 2 ^ 64 → bits < 64 → rest < 2 ^ bits
+    → let low = bit_or (d / 2 ^ bits) (rest * 2 ^ (64 - bits)) in
+      (low * 2 ^ bits + d % 2 ^ bits ≡ rest * 2 ^ 64 + d)
+        × (low < 2 ^ 64)
+        × (d * 2 ^ 1 % 2 ^ 64 * 2 ^ (63 - bits) % 2 ^ 64 ≡ d % 2 ^ bits * 2 ^ (64 - bits))
+shifted_down d bits rest small few fits =
+    let low = 2 ^ bits in
+    let high = 2 ^ (64 - bits) in
+    let whole : low * high ≡ 2 ^ 64 = parts bits (omega only few) in
+    let below : d / low < high =
+      (div-lt_iff_lt-mul (two-pow-pos bits)).1 (omega only (small, whole)) in
+    let joined : bit_or (d / low) (rest * high) ≡ rest * high + d / low =
+      bit_or_comm (d / low) (rest * high) ∙ mul-two-pow-bit_or (64 - bits) rest (d / low) below in
+    let two : 2 ^ 1 * 2 ^ (63 - bits) ≡ high =
+      sym (pow-add 2 1 (63 - bits)) ∙ ap (λ it. 2 ^ it) (omega only few) in
+    let back : 64 - (64 - bits) ≡ bits = omega only few in
+    let moved : d * 2 ^ 1 % 2 ^ 64 * 2 ^ (63 - bits) % 2 ^ 64 ≡ d * high % 2 ^ 64 =
+      mod-mul-mod (d * 2 ^ 1) (2 ^ (63 - bits)) (2 ^ 64)
+      ∙ ap (λ it. it % 2 ^ 64) (omega only (ap (λ it. d * it) two)) in
+    let room : suc rest * high ≤ low * high = mul-le-mul_right high fits in
+    rw joined
+      (omega only (ap (λ it. rest * it) whole, div-add-mod d low), omega only (room, below, whole),
+        moved ∙ (cut_off d (64 - bits) (omega only)).0 ∙ ap (λ it. d % 2 ^ it * high) back)
+
+-- ---- Going up: `digit` becomes `low`, and `high` is carried
+
+pub up_step : (now : List ℕ) (i d low high carry factor all : ℕ)
+    → i < length now
+    → get_or now i 0 ≡ d
+    → low + high * 2 ^ 64 ≡ d * factor + carry
+    → value_below now i + carry * weight i + value now * factor ≡ all + value_below now i * factor
+    → value_below (set now i low) (i + 1) + high * weight (i + 1) + value (set now i low) * factor
+      ≡ all + value_below (set now i low) (i + 1) * factor
+up_step now i d low high carry factor all inside is made so_far =
+    let below : value_below (set now i low) (i + 1) ≡ value_below now i + low * weight i =
+      value_below-suc (set now i low) i
+      ∙ ap (λ it. it + get_or (set now i low) i 0 * weight i) (set_below now i low inside i (omega only))
+      ∙ ap (λ it. value_below now i + it * weight i) (get_or-set_same now i low 0 inside) in
+    let whole : value (set now i low) + d * weight i ≡ value now + low * weight i =
+      ap (λ it. value (set now i low) + it * weight i) (sym is) ∙ value-set now i low inside in
+    rw (below, weight-suc i)
+      (omega only (so_far, ap (λ it. it * factor) whole, ap (λ it. it * weight i) made))
+
+-- ---- Going down: `digit` becomes `low`, and `left` is what is left for the digits below
+
+pub down_step : (now : List ℕ) (i d low left rest factor all : ℕ)
+    → i < length now
+    → get_or now i 0 ≡ d
+    → low * factor + left ≡ rest * 2 ^ 64 + d
+    → value now * factor + rest * weight (i + 1) + value_below now (i + 1) ≡ all + value_below now (i + 1) * factor
+    → value (set now i low) * factor + left * weight i + value_below (set now i low) i
+      ≡ all + value_below (set now i low) i * factor
+down_step now i d low left rest factor all inside is made so_far =
+    let below : value_below now (i + 1) ≡ value_below now i + d * weight i =
+      value_below-suc now i ∙ ap (λ it. value_below now i + it * weight i) is in
+    let whole : value (set now i low) + d * weight i ≡ value now + low * weight i =
+      ap (λ it. value (set now i low) + it * weight i) (sym is) ∙ value-set now i low inside in
+    rw (set_below now i low inside i (omega only))
+      (omega only (so_far, ap (λ it. it * factor) whole, ap (λ it. it * weight i) made, below,
+        ap (λ it. it * factor) below, ap (λ it. rest * it) (weight-suc i)))
+
+pub down_done : (now : List ℕ) (rest factor all : ℕ)
+    → value now * factor + rest * weight 0 + value_below now 0 ≡ all + value_below now 0 * factor
+    → rest < factor
+    → (value now ≡ all / factor) × (rest ≡ all % factor)
+down_done now rest factor all so_far small =
+    quotient_is (value now) rest factor
+      (omega only (so_far, value_below-zero now, ap (λ it. it * factor) (value_below-zero now),
+        ap (λ it. rest * it) weight-zero))
+      small

@@ -1,0 +1,84 @@
+-- Copyright 2026 The rsa-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Bytes of a number, the lowest or the highest first. `bytes_below`, `padded`, `turned` and `same_digits` come from
+-- crypto-bigint-rattle.
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from RattleChecker.Goals.EachItem use EachItem
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_clones
+from Rattle.core.specs.Traits.Clone use Appends, AreClones, Equal, or_itself
+from Rattle.digits.specs use AllBelow, IsTrimmed, highest_first, lowest_first
+from Rattle.digits.specs.Lemmas.Places use few_digits, highest-reverse, lowest-append, lowest-fits, lowest-padding
+from Rattle.rsa.specs use i2osp, low_bytes, os2ip
+from native.List use get_or, length, length-append, length-replicate, length-reverse, replicate, take, take_of_length-le
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], reverse, reverse-reverse, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Bytes are digits in base 256.
+pub bytes_below {𝓁} : (xs : List ℕ) → EachItem {𝓁, 0} ℕ (λ x. x < 2 ^ 8) xs → AllBelow 256 xs
+unfolding get_or length
+bytes_below [] _ i long = absurd (omega only (long))
+bytes_below (x ∷ rest) each zero _ = each 0 x refl
+bytes_below (x ∷ rest) each (suc i) long = bytes_below rest (λ j y e. each (suc j) y e) i (omega only (long))
+
+pub same_digits : (xs ys : List ℕ) → AreClones (or_itself Equal) xs ys → ys ≡ xs
+same_digits [] [] _ = refl
+same_digits (x ∷ xs) (y ∷ ys) (is, rest) =
+    let first : y ≡ x = elim is [ inl e ↦ e | inr e ↦ e ] in
+    ap (λ it. it ∷ ys) first ∙ ap (λ it. x ∷ it) (same_digits xs ys rest)
+same_digits [] (_ ∷ _) never = absurd never
+same_digits (_ ∷ _) [] never = absurd never
+
+-- Zeros at the top change nothing.
+pub padded : {old new : List ℕ} {n : ℕ} → length old ≤ n
+    → Appends (or_itself Equal) (take n old) (replicate (n - length old) 0) new
+    → (new ≡ old ++ replicate (n - length old) 0) × (length new ≡ n) × (lowest_first 256 new ≡ lowest_first 256 old)
+padded {old} {new} {n} shorter (clones, same, is) =
+    let k = n - length old in
+    let zeros : clones ≡ replicate k 0 = same_digits (replicate k 0) clones same in
+    let whole : new ≡ old ++ replicate k 0 =
+      is ∙ ap (λ it. it ++ clones) (take_of_length-le old shorter) ∙ ap (λ it. old ++ it) zeros in
+    (whole,
+      ap length whole ∙ length-append old (replicate k 0) ∙ omega only (length-replicate {A = ℕ} k 0, shorter),
+      ap (λ it. lowest_first 256 it) whole ∙ lowest-append 256 old (replicate k 0)
+        ∙ ap (λ it. lowest_first 256 old + it * 256 ^ length old) (lowest-padding 256 k) ∙ omega only)
+
+-- Turned round, the highest byte comes first.
+pub turned : (xs : List ℕ) → lowest_first 256 (reverse xs) ≡ highest_first 256 xs
+turned xs = sym (highest-reverse 256 (reverse xs)) ∙ ap (λ it. highest_first 256 it) (reverse-reverse xs)
+
+-- Bytes are the lowest bytes of what they write.
+pub low_unique : (xs : List ℕ) → AllBelow 256 xs → xs ≡ low_bytes (lowest_first 256 xs) (length xs)
+unfolding length get_or
+low_unique [] _ = refl
+low_unique (x ∷ xs) below =
+    let small : x < 256 = below 0 (omega only) in
+    let rest : AllBelow 256 xs = λ i inside. below (suc i) (omega only (inside)) in
+    let v = lowest_first 256 (x ∷ xs) in
+    let is : v ≡ x + 256 * lowest_first 256 xs = refl in
+    let low : v % 256 ≡ x = omega only (is, small) in
+    let high : v / 256 ≡ lowest_first 256 xs = omega only (is, small) in
+    ap (λ it. it ∷ xs) (sym low)
+      ∙ ap (λ it. v % 256 ∷ it) (low_unique xs rest ∙ ap (λ it. low_bytes it (length xs)) (sym high))
+
+
+-- What `extend_from_slice` gives, for bytes.
+pub appended : {old other new : List ℕ} → Appends Equal old other new → new ≡ old ++ other
+appended {old} {other} (clones, same, is) =
+    is ∙ ap (λ it. old ++ it) (equal_clones other clones same)
+
+-- I2OSP gives `len` bytes.
+pub low_length : (x len : ℕ) → length (low_bytes x len) ≡ len
+low_length x zero = refl
+low_length x (suc len) = grind only (low_length (x / 256) len)
+
+pub i2osp_length : (x len : ℕ) → length (i2osp x len) ≡ len
+i2osp_length x len = length-reverse (low_bytes x len) ∙ low_length x len
+
+-- The lowest bytes of the lowest bytes.
+pub take-low_bytes : (x k n : ℕ) → k ≤ n → take k (low_bytes x n) ≡ low_bytes x k
+take-low_bytes x zero n _ = refl
+take-low_bytes x (suc k) zero le = absurd (omega only (le))
+take-low_bytes x (suc k) (suc n) le = ap (λ t. x % 256 ∷ t) (take-low_bytes (x / 256) k n (omega only (le)))

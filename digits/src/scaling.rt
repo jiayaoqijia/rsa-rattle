@@ -1,0 +1,73 @@
+// Copyright 2026 The num-bigint-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Products with one digit, and shifts.
+
+/// `digits * factor + term`, in place.
+pub fn multiply_add(digits: &mut Vec<u64>, factor: u64, term: u64)
+    requires { specs.AreDigits digits.old }
+    ensures are_digits { specs.AreDigits digits.new }
+    ensures { specs.value digits.new ≡ specs.value digits.old * factor + term }
+{
+    let carry = multiply_add_within(digits, factor, term);
+    if carry > 0 {
+        digits.push(carry);
+    }
+}
+
+/// The same with no more room. It gives the digit that is carried out of the top.
+fn multiply_add_within(digits: &mut [u64], factor: u64, term: u64) -> u64
+    requires { specs.AreDigits digits.old }
+    ensures keeps { specs.Keeps digits.old digits.new }
+    ensures {
+        specs.value digits.new + result * specs.weight (length digits.old) ≡ specs.value digits.old * factor + term
+    }
+{
+    let mut carry = term;
+    let mut i = 0;
+    while i < digits.len() {
+        let (low, high) = digits[i].carrying_mul(factor, carry);
+        digits[i] = low;
+        carry = high;
+        i += 1;
+    }
+    carry
+}
+
+/// Multiplies by `2^bits`, and gives the digit that is carried out of the top.
+pub fn shift_up(digits: &mut [u64], bits: u32) -> u64
+    requires are_digits { specs.AreDigits digits.old }
+    requires { bits < 64 }
+    ensures keeps { specs.Keeps digits.old digits.new }
+    ensures {
+        specs.value digits.new + result * specs.weight (length digits.old) ≡ specs.value digits.old * 2 ^ bits
+    }
+    ensures small { result < 2 ^ bits }
+{
+    let mut carry = 0;
+    let mut i = 0;
+    while i < digits.len() {
+        let digit = digits[i];
+        digits[i] = digit << bits | carry;
+        carry = digit >> 1 >> (63 - bits);
+        i += 1;
+    }
+    carry
+}
+
+/// Divides by `2^bits`, rounding down.
+pub fn shift_down(digits: &mut [u64], bits: u32)
+    requires are_digits { specs.AreDigits digits.old }
+    requires { bits < 64 }
+    ensures keeps { specs.Keeps digits.old digits.new }
+    ensures { specs.value digits.new ≡ specs.value digits.old / 2 ^ bits }
+{
+    let mut above = 0;
+    let mut i = digits.len();
+    while i > 0 {
+        i -= 1;
+        let digit = digits[i];
+        digits[i] = digit >> bits | above;
+        above = digit << 1 << (63 - bits);
+    }
+}

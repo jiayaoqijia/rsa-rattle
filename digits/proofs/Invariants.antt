@@ -1,0 +1,589 @@
+-- Copyright 2026 The num-bigint-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What each loop keeps, and why it ends.
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.digits.crate.given {𝓁} as asked_for
+use Rattle.core.specs.Numbers.Bits as bits
+use Rattle.core.specs.Text.Char as char
+from Rattle.digits.specs use
+    AllBelow, AreDigits, IsBelow, IsTrimmed, Keeps, Stands, Stays, highest_first, lowest_first, row, value,
+    value_below, weight, without_underscores
+from Rattle.digits.specs.Lemmas.Texts use shown
+from native.List use drop, get_elem?, get_or, length, take
+from native.Bool use eqb
+from std.Bool use cond
+from std.List use List, map
+from std.Option use some
+from std.Path use ◌≡◌
+
+-- ---- For secrets
+
+abbrev pub constant-subtract : asked_for.constant-subtract-given
+constant-subtract = record {
+  loop-i = λ now.
+      Keeps now.args.x.old now.x.old
+      × (now.i ≤ length now.x.old)
+      × (value now.x.old + value_below now.y.now now.i
+          ≡ value now.args.x.old + cond now.borrow (weight now.i) 0);
+  loop-i-measure = λ now. length now.x - now.i;
+}
+
+abbrev pub constant-add_masked : asked_for.constant-add_masked-given
+constant-add_masked = record {
+  loop-i = λ now.
+      Keeps now.args.x.old now.x.old
+      × (now.i ≤ length now.x.old)
+      × (value now.x.old + cond now.carry (weight now.i) 0
+          ≡ value now.args.x.old + cond (eqb now.mask 0) 0 (value_below now.y.now now.i));
+  loop-i-measure = λ now. length now.x - now.i;
+}
+
+abbrev pub constant-add_digit : asked_for.constant-add_digit-given
+constant-add_digit = record {
+  loop-i = λ now.
+      Keeps now.args.x.old now.x.old
+      × (now.i ≤ length now.x.old)
+      × ((0 < now.i) → now.carry ≤ 1)
+      × (value now.x.old + now.carry * weight now.i ≡ value now.args.x.old + now.args.digit);
+  loop-i-measure = λ now. length now.x - now.i;
+}
+
+abbrev pub constant-subtract_digit : asked_for.constant-subtract_digit-given
+constant-subtract_digit = record {
+  loop-i = λ now.
+      Keeps now.args.x.old now.x.old
+      × (now.i ≤ length now.x.old)
+      × ((0 < now.i) → now.borrow ≤ 1)
+      × (value now.x.old + now.args.digit ≡ value now.args.x.old + now.borrow * weight now.i);
+  loop-i-measure = λ now. length now.x - now.i;
+}
+
+abbrev pub constant-select : asked_for.constant-select-given
+constant-select = record {
+  loop-i = λ now.
+      Keeps now.args.x.old now.x.old
+      × (now.i ≤ length now.x.old)
+      × ((j : ℕ) → j < now.i
+          → get_or now.x.old j 0 ≡ cond (eqb now.mask 0) (get_or now.args.x.old j 0) (get_or now.y.now j 0))
+      × ((j : ℕ) → now.i ≤ j → get_or now.x.old j 0 ≡ get_or now.args.x.old j 0);
+  loop-i-measure = λ now. length now.x - now.i;
+}
+
+abbrev pub constant-lookup : asked_for.constant-lookup-given
+constant-lookup = record {
+  loop-j = λ now.
+      Keeps now.args.chosen.old now.chosen.old
+      × (now.j ≤ 16)
+      × (now.index < now.j → value now.chosen.old ≡ value (row now.table.now now.n now.index));
+  loop-j-measure = λ now. 16 - now.j;
+}
+
+abbrev pub constant-square_times : asked_for.constant-square_times-given
+constant-square_times = record {
+  loop-i = λ now.
+      (now.i ≤ now.times)
+      × (length now.wide.old ≡ 2 * length now.modulus.now)
+      × IsBelow now.modulus.now now.power.old
+      × ((x : ℕ) → Stands now.modulus.now now.args.power.old x
+          → Stands now.modulus.now now.power.old (x ^ 2 ^ now.i));
+  loop-i-measure = λ now. now.times - now.i;
+}
+
+abbrev pub constant-power : asked_for.constant-power-given
+constant-power = record {
+  loop-j = λ now.
+      (now.j ≤ 16)
+      × (length now.table.old ≡ 16 * length now.modulus.now) × AreDigits now.table.old
+      × (length now.wide.old ≡ 2 * length now.modulus.now)
+      × IsBelow now.modulus.now now.chosen.old
+      × ((x : ℕ) → Stands now.modulus.now now.base.now x
+          → Stands now.modulus.now now.chosen.old (x ^ now.j)
+            × ((k : ℕ) → k < now.j
+                → Stands now.modulus.now (row now.table.old (length now.modulus.now) k) (x ^ k)));
+  loop-j-measure = λ now. 16 - now.j;
+  loop-left = λ now.
+      (now.left ≤ 16 * length now.exponent.now)
+      × (length now.table.old ≡ 16 * length now.modulus.now) × AreDigits now.table.old
+      × (length now.wide.old ≡ 2 * length now.modulus.now)
+      × (length now.chosen.old ≡ length now.modulus.now) × AreDigits now.chosen.old
+      × IsBelow now.modulus.now now.power.old
+      × ((x : ℕ) → Stands now.modulus.now now.base.now x
+          → Stands now.modulus.now now.power.old (x ^ (value now.exponent.now / (2 ^ 4) ^ now.left))
+            × ((k : ℕ) → k < 16
+                → Stands now.modulus.now (row now.table.old (length now.modulus.now) k) (x ^ k)));
+  loop-left-measure = λ now. now.left;
+}
+
+-- ---- Sums and differences
+
+abbrev pub adding-add_at : asked_for.adding-add_at-given
+adding-add_at = record {
+  loop-i = λ now.
+      Keeps now.args.digits.old now.digits.old
+      × (now.i ≤ length now.other.now)
+      × (value now.digits.old + cond now.carry (weight (now.at + now.i)) 0
+          ≡ value now.args.digits.old + value_below now.other.now now.i * weight now.at);
+  loop-i-measure = λ now. length now.other - now.i;
+}
+
+abbrev pub adding-carry_on : asked_for.adding-carry_on-given
+adding-carry_on = record {
+  loop-carry = λ now.
+      Keeps now.args.digits.old now.digits.old
+      × (now.i ≤ length now.digits.old)
+      × (value now.digits.old + cond now.carry (weight now.i) 0
+          ≡ value now.args.digits.old + cond now.args.carry (weight now.at) 0);
+  loop-carry-measure = λ now. length now.digits - now.i;
+}
+
+abbrev pub adding-subtract_at : asked_for.adding-subtract_at-given
+adding-subtract_at = record {
+  loop-i = λ now.
+      Keeps now.args.digits.old now.digits.old
+      × (now.i ≤ length now.other.now)
+      × (value now.digits.old + value_below now.other.now now.i * weight now.at
+          ≡ value now.args.digits.old + cond now.borrow (weight (now.at + now.i)) 0);
+  loop-i-measure = λ now. length now.other - now.i;
+}
+
+abbrev pub adding-borrow_on : asked_for.adding-borrow_on-given
+adding-borrow_on = record {
+  loop-borrow = λ now.
+      Keeps now.args.digits.old now.digits.old
+      × (now.i ≤ length now.digits.old)
+      × (value now.digits.old + cond now.args.borrow (weight now.at) 0
+          ≡ value now.args.digits.old + cond now.borrow (weight now.i) 0);
+  loop-borrow-measure = λ now. length now.digits - now.i;
+}
+
+-- ---- Comparing
+
+abbrev pub comparing-compare : asked_for.comparing-compare-given
+comparing-compare = record {
+  loop-i = λ now. (j : ℕ) → now.i ≤ j → get_or now.a.now j 0 ≡ get_or now.b.now j 0;
+  loop-i-measure = λ now. now.i;
+}
+
+abbrev pub comparing-needed : asked_for.comparing-needed-given
+comparing-needed = record {
+  loop-count = λ now.
+      (now.count ≤ length now.digits.now) × ((i : ℕ) → now.count ≤ i → get_or now.digits.now i 0 ≡ 0);
+  loop-count-measure = λ now. now.count;
+}
+
+-- ---- One factor, and shifts
+
+-- The digits below `i` are done.
+abbrev pub scaling-multiply_add_within : asked_for.scaling-multiply_add_within-given
+scaling-multiply_add_within = record {
+  loop-i = λ now.
+      Keeps now.args.digits.old now.digits.old
+      × (now.i ≤ length now.digits.old)
+      × (value_below now.digits.old now.i + now.carry * weight now.i + value now.digits.old * now.factor
+          ≡ value now.args.digits.old * now.factor + value_below now.digits.old now.i * now.factor + now.term);
+  loop-i-measure = λ now. length now.digits - now.i;
+}
+
+abbrev pub scaling-shift_up : asked_for.scaling-shift_up-given
+scaling-shift_up = record {
+  loop-i = λ now.
+      Keeps now.args.digits.old now.digits.old
+      × (now.i ≤ length now.digits.old)
+      × (now.carry < 2 ^ now.bits)
+      × (value_below now.digits.old now.i + now.carry * weight now.i + value now.digits.old * 2 ^ now.bits
+          ≡ value now.args.digits.old * 2 ^ now.bits + value_below now.digits.old now.i * 2 ^ now.bits);
+  loop-i-measure = λ now. length now.digits - now.i;
+}
+
+-- The digits from `i` on are done, and `rest` is what is left of the one above.
+abbrev pub scaling-shift_down : asked_for.scaling-shift_down-given
+scaling-shift_down = record {
+  loop-i = λ now.
+      (rest : ℕ)
+      × Keeps now.args.digits.old now.digits.old
+      × (now.i ≤ length now.digits.old)
+      × (rest < 2 ^ now.bits)
+      × (now.above ≡ rest * 2 ^ (64 - now.bits))
+      × (value now.digits.old * 2 ^ now.bits + rest * weight now.i + value_below now.digits.old now.i
+          ≡ value now.args.digits.old + value_below now.digits.old now.i * 2 ^ now.bits);
+  loop-i-measure = λ now. now.i;
+}
+
+-- ---- Products
+
+abbrev pub multiplying-add_product : asked_for.multiplying-add_product-given
+multiplying-add_product = record {
+  loop-i = λ now.
+      Stays now.args.digits.old now.digits.old now.at (now.at + now.i)
+      × (now.i ≤ length now.x.now)
+      × (value_below now.digits.old (now.at + now.i) + now.carry * weight (now.at + now.i)
+          ≡ value_below now.args.digits.old (now.at + now.i)
+            + value_below now.x.now now.i * now.y * weight now.at);
+  loop-i-measure = λ now. length now.x - now.i;
+}
+
+-- `multiply` calls `multiply_long` on as many digits, and that one calls `multiply` on fewer.
+abbrev pub multiplying-multiply-size : asked_for.multiplying-multiply-size-type
+multiplying-multiply-size = λ _ x y. 2 * (length x.now + length y.now) + 1
+
+abbrev pub multiplying-multiply_long-size : asked_for.multiplying-multiply_long-size-type
+multiplying-multiply_long-size = λ _ x y. 2 * (length x.now + length y.now)
+
+abbrev pub multiplying-multiply_rows : asked_for.multiplying-multiply_rows-given
+multiplying-multiply_rows = record {
+  loop-i = λ now.
+      Keeps now.args.out.old now.out.old
+      × (now.i ≤ length now.y.now)
+      × ((j : ℕ) → now.i + length now.x.now ≤ j → get_or now.out.old j 0 ≡ 0)
+      × (value_below now.out.old (now.i + length now.x.now) ≡ value now.x.now * value_below now.y.now now.i);
+  loop-i-measure = λ now. length now.y - now.i;
+}
+
+-- A difference from 0 that is always borrowed for, once a digit isn't 0.
+abbrev pub multiplying-negate : asked_for.multiplying-negate-given
+multiplying-negate = record {
+  loop-i = λ now.
+      Keeps now.args.digits.old now.digits.old
+      × (now.i ≤ length now.digits.old)
+      × ((j : ℕ) → now.i ≤ j → get_or now.digits.old j 0 ≡ get_or now.args.digits.old j 0)
+      × (value_below now.digits.old now.i + value_below now.args.digits.old now.i
+          ≡ cond now.borrow (weight now.i) 0);
+  loop-i-measure = λ now. length now.digits - now.i;
+}
+
+-- ---- Division
+
+abbrev pub dividing-divide_by : asked_for.dividing-divide_by-given
+dividing-divide_by = record {
+  loop-i = λ now.
+      Keeps now.args.digits.old now.digits.old
+      × (now.i ≤ length now.digits.old)
+      × (now.rest < now.divisor.now)
+      × (value now.digits.old * now.divisor.now + now.rest * weight now.i + value_below now.digits.old now.i
+          ≡ value now.args.digits.old + value_below now.digits.old now.i * now.divisor.now);
+  loop-i-measure = λ now. now.i;
+}
+
+abbrev pub dividing-divide_long : asked_for.dividing-divide_long-given
+dividing-divide_long = record {
+  loop-i = λ now.
+      Keeps now.args.rest.old now.rest.old
+      × AreDigits now.quotient
+      × ((now.i ≤ length now.quotient) × (length now.quotient + now.few ≡ length now.rest.old))
+      × ((j : ℕ) → j < now.i → get_or now.quotient j 0 ≡ 0)
+      × (value now.quotient * value now.divisor.now + value now.rest.old ≡ value now.args.rest.old)
+      × (value now.rest.old < value now.divisor.now * weight now.i);
+  loop-i-measure = λ now. now.i;
+}
+
+-- The digit is never too small, so it is right once the rest isn't below 0.
+abbrev pub dividing-next_digit : asked_for.dividing-next_digit-given
+dividing-next_digit = record {
+  loop-is_below = λ now.
+      Keeps now.args.rest.old now.rest.old
+      × (value now.rest.old + now.digit * value now.divisor.now
+          ≡ value now.args.rest.old + cond now.is_below (weight (length now.rest.old)) 0)
+      × (value now.args.rest.old < (now.digit + 1) * value now.divisor.now);
+  loop-is_below-measure = λ now. now.digit;
+}
+
+abbrev pub dividing-guess : asked_for.dividing-guess-given
+dividing-guess = record {
+  loop-rest = λ now.
+      (now.digit * now.top + now.rest ≡ now.high * 2 ^ 64 + now.middle)
+      × ((now.high * 2 ^ 64 + now.middle) * 2 ^ 64 + now.low < (now.digit + 1) * (now.top * 2 ^ 64 + now.next));
+  loop-rest-measure = λ now. now.digit;
+}
+
+abbrev pub dividing-subtract_product : asked_for.dividing-subtract_product-given
+dividing-subtract_product = record {
+  loop-i = λ now.
+      Keeps now.args.digits.old now.digits.old
+      × (now.i ≤ length now.x.now)
+      × (value now.digits.old + value_below now.x.now now.i * now.y
+          ≡ value now.args.digits.old + now.carry * weight now.i);
+  loop-i-measure = λ now. length now.x - now.i;
+}
+
+-- ---- Bits
+
+abbrev pub bits-lowest_one : asked_for.bits-lowest_one-given
+bits-lowest_one = record {
+  loop-i = λ now. (now.i ≤ now.count) × (value_below now.digits.now now.i ≡ 0);
+  loop-i-measure = λ now. now.count - now.i;
+}
+
+abbrev pub bits-count_ones : asked_for.bits-count_ones-given
+bits-count_ones = record {
+  loop-i = λ now.
+      (now.i ≤ now.count)
+      × (now.ones ≤ 64 * now.i)
+      × (now.ones ≡ bits.count_ones (64 * now.i) (value_below now.digits.now now.i));
+  loop-i-measure = λ now. now.count - now.i;
+}
+
+-- The digits from `i` up are still those of before.
+abbrev pub JoinedBelow : (join : ℕ → ℕ → ℕ) (old other now : List ℕ) (i : ℕ) → Type 0
+JoinedBelow join old other now i =
+    Keeps old now × (i ≤ length old)
+    × ((j : ℕ) → i ≤ j → get_or now j 0 ≡ get_or old j 0)
+    × (value_below now i ≡ join (value_below old i) (value_below other i))
+
+abbrev pub bits-join_within : (g : _) → asked_for.bits-join_within-given g
+bits-join_within g = record {
+  loop-i = λ now.
+      (now.i ≤ length now.other.now) × JoinedBelow g.J-Join.join now.args.digits.old now.other.now now.digits.old now.i;
+  loop-i-measure = λ now. length now.other - now.i;
+  loop-j = λ now.
+      (length now.other.now ≤ now.j) × JoinedBelow g.J-Join.join now.args.digits.old now.other.now now.digits.old now.j;
+  loop-j-measure = λ now. length now.digits - now.j;
+}
+
+-- ---- Other bases
+
+abbrev pub bytes-of_bytes : asked_for.bytes-of_bytes-given
+bytes-of_bytes = record {
+  loop-rest = λ now.
+      AreDigits now.digits
+      × (value now.digits + lowest_first 256 now.rest.now * weight (length now.digits)
+          ≡ lowest_first 256 now.bytes.now);
+  loop-rest-measure = λ now. length now.rest;
+}
+
+abbrev pub bytes-few : asked_for.bytes-few-given
+bytes-few = record {
+  loop-i = λ now.
+      (now.i ≤ length now.bytes.now)
+      × (now.number ≡ lowest_first 256 (drop now.i now.bytes.now))
+      × (now.number < 256 ^ (length now.bytes.now - now.i));
+  loop-i-measure = λ now. now.i;
+}
+
+abbrev pub bytes-to_bytes : asked_for.bytes-to_bytes-given
+bytes-to_bytes = record {
+  loop-i = λ now.
+      (now.i ≤ length now.digits.now)
+      × (length now.bytes ≡ 8 * now.i)
+      × (lowest_first 256 now.bytes ≡ value_below now.digits.now now.i);
+  loop-i-measure = λ now. length now.digits - now.i;
+  loop-count = λ now.
+      (now.count ≤ length now.bytes) × ((i : ℕ) → now.count ≤ i → get_or now.bytes i 0 ≡ 0);
+  loop-count-measure = λ now. now.count;
+}
+
+abbrev pub bytes-of_halves : asked_for.bytes-of_halves-given
+bytes-of_halves = record {
+  loop-rest = λ now.
+      AreDigits now.digits
+      × (value now.digits + lowest_first (2 ^ 32) now.rest.now * weight (length now.digits)
+          ≡ lowest_first (2 ^ 32) now.halves.now);
+  loop-rest-measure = λ now. length now.rest;
+}
+
+abbrev pub bytes-to_halves : asked_for.bytes-to_halves-given
+bytes-to_halves = record {
+  loop-i = λ now.
+      (now.i ≤ length now.digits.now)
+      × (length now.halves ≡ 2 * now.i)
+      × (lowest_first (2 ^ 32) now.halves ≡ value_below now.digits.now now.i);
+  loop-i-measure = λ now. length now.digits - now.i;
+  loop-count = λ now.
+      (now.count ≤ length now.halves) × ((i : ℕ) → now.count ≤ i → get_or now.halves i 0 ≡ 0);
+  loop-count-measure = λ now. now.count;
+}
+
+abbrev pub radix-at_once : asked_for.radix-at_once-given
+radix-at_once = record {
+  loop-scale = λ now. (0 < now.power) × (now.power < 64) × (now.scale ≡ now.radix ^ now.power);
+  loop-scale-measure = λ now. 2 ^ 64 - now.scale;
+}
+
+abbrev pub radix-all_below : asked_for.radix-all_below-given
+radix-all_below = record {
+  loop-i = λ now. (j : ℕ) → j < now.i → get_or now.digits.now j 0 < now.radix;
+  loop-i-measure = λ now. length now.digits - now.i;
+}
+
+abbrev pub radix-few : asked_for.radix-few-given
+radix-few = record {
+  loop-i = λ now.
+      (now.i ≤ length now.digits.now)
+      × (now.number ≡ highest_first now.radix (take now.i now.digits.now))
+      × (now.number < now.radix ^ now.i);
+  loop-i-measure = λ now. length now.digits - now.i;
+}
+
+abbrev pub radix-of_groups : asked_for.radix-of_groups-given
+radix-of_groups = record {
+  loop-left = λ now.
+      (now.left ≤ length now.text.now)
+      × AreDigits now.digits
+      × (value now.digits + highest_first now.radix (take now.left now.text.now) * weight (length now.digits)
+          ≡ highest_first now.radix now.text.now);
+  loop-left-measure = λ now. now.left;
+}
+
+abbrev pub radix-of_scaled : asked_for.radix-of_scaled-given
+radix-of_scaled = record {
+  loop-done = λ now.
+      (now.done ≤ length now.text.now)
+      × ((length now.text.now - now.done) % now.power ≡ 0)
+      × AreDigits now.digits
+      × (value now.digits ≡ highest_first now.radix (take now.done now.text.now));
+  loop-done-measure = λ now. length now.text - now.done;
+}
+
+abbrev pub radix-push_rest : asked_for.radix-push_rest-given
+radix-push_rest = record {
+  loop-last = λ now.
+      AllBelow now.radix now.made.old
+      × (now.last ≡ 0 → IsTrimmed now.made.old)
+      × (lowest_first now.radix now.made.old + now.last * now.radix ^ length now.made.old
+          ≡ lowest_first now.radix now.args.made.old + now.number * now.radix ^ length now.args.made.old);
+  loop-last-measure = λ now. now.last;
+}
+
+abbrev pub radix-to_chunks : asked_for.radix-to_chunks-given
+radix-to_chunks = record {
+  loop-left = λ now.
+      AllBelow now.radix now.made
+      × (AreDigits now.left × IsTrimmed now.left × (0 < length now.left))
+      × (lowest_first now.radix now.made + value now.left * now.radix ^ length now.made ≡ value now.digits.now);
+  loop-left-measure = λ now. value now.left;
+}
+
+abbrev pub radix-chunk_scale : asked_for.radix-chunk_scale-given
+radix-chunk_scale = record {
+  loop-i = λ now. (now.i ≤ 32) × AreDigits now.made × (value now.made ≡ now.scale ^ now.i);
+  loop-i-measure = λ now. 32 - now.i;
+}
+
+abbrev pub radix-to_groups : asked_for.radix-to_groups-given
+radix-to_groups = record {
+  loop-i = λ now.
+      (now.i ≤ now.most)
+      × AllBelow now.radix now.made
+      × (length now.made ≡ now.power * now.i)
+      × (lowest_first now.radix now.made ≡ value_below now.digits.now now.i);
+  loop-i-measure = λ now. now.most - now.i;
+}
+
+abbrev pub radix-to_scaled : asked_for.radix-to_scaled-given
+radix-to_scaled = record {
+  loop-left = λ now.
+      AllBelow now.radix now.made
+      × (AreDigits now.left × IsTrimmed now.left × (0 < length now.left))
+      × (lowest_first now.radix now.made + value now.left * now.radix ^ length now.made ≡ value now.digits.now);
+  loop-left-measure = λ now. value now.left;
+}
+
+abbrev pub radix-push_digits : asked_for.radix-push_digits-given
+radix-push_digits = record {
+  loop-i = λ now.
+      (now.i ≤ now.power)
+      × AllBelow now.radix now.made.old
+      × (length now.made.old ≡ length now.args.made.old + now.i)
+      × (now.left < now.radix ^ (now.power - now.i))
+      × (lowest_first now.radix now.made.old + now.left * now.radix ^ length now.made.old
+          ≡ lowest_first now.radix now.args.made.old + now.number * now.radix ^ length now.args.made.old);
+  loop-i-measure = λ now. now.power - now.i;
+}
+
+-- ---- Text
+
+abbrev pub text-parse : asked_for.text-parse-given
+text-parse = record {
+  loop-i = λ now.
+      (now.i ≤ length now.text.now)
+      × (now.symbols ≡ map char.digit_value (without_underscores (take now.i now.text.now)));
+  loop-i-measure = λ now. length now.text - now.i;
+}
+
+abbrev pub text-show : asked_for.text-show-given
+text-show = record {
+  loop-i = λ now.
+      (now.i ≤ length now.symbols) × (now.text ≡ shown now.is_upper (drop now.i now.symbols));
+  loop-i-measure = λ now. now.i;
+}
+
+-- ---- Powers
+
+abbrev pub montgomery-power_mod_odd : asked_for.montgomery-power_mod_odd-given
+montgomery-power_mod_odd = record {
+  loop-left = λ now.
+      (now.left * now.size < 64 * length now.exponent.now + now.size)
+      × (length now.wide ≡ 2 * length now.modulus.now)
+      × Stands now.modulus.now now.power
+          (value now.base.now ^ (value now.exponent.now / (2 ^ now.size) ^ now.left));
+  loop-left-measure = λ now. now.left;
+}
+
+abbrev pub montgomery-inverse_of : asked_for.montgomery-inverse_of-given
+montgomery-inverse_of = record {
+  loop-i = λ now.
+      (now.i ≤ 64) × (now.inverse < 2 ^ now.i) × ((now.odd * now.inverse + 1) % 2 ^ now.i ≡ 0);
+  loop-i-measure = λ now. 64 - now.i;
+}
+
+abbrev pub montgomery-table : asked_for.montgomery-table-given
+montgomery-table = record {
+  loop-i = λ now.
+      (2 ≤ now.i) × (now.i ≤ 2 ^ now.size) × (length now.powers ≡ now.i)
+      × (length now.wide ≡ 2 * length now.modulus.now)
+      × ((j : ℕ) → (row : List ℕ) → get_elem? now.powers j ≡ some row
+          → Stands now.modulus.now row (value now.base.now ^ j));
+  loop-i-measure = λ now. 2 ^ now.size - now.i;
+}
+
+abbrev pub montgomery-square_times : asked_for.montgomery-square_times-given
+montgomery-square_times = record {
+  loop-i = λ now.
+      (now.i ≤ now.times)
+      × (length now.wide.old ≡ 2 * length now.modulus.now)
+      × IsBelow now.modulus.now now.power.old
+      × ((x : ℕ) → Stands now.modulus.now now.args.power.old x
+          → Stands now.modulus.now now.power.old (x ^ 2 ^ now.i));
+  loop-i-measure = λ now. now.times - now.i;
+}
+
+abbrev pub montgomery-reduce : asked_for.montgomery-reduce-given
+montgomery-reduce = record {
+  loop-i = λ now.
+      (now.i ≤ length now.modulus.now)
+      × Keeps now.args.wide.old now.wide.old
+      × (value_below now.wide.old now.i ≡ 0)
+      × ((times : ℕ) × (times < weight now.i)
+          × (value now.wide.old + cond now.over (weight (now.i + length now.modulus.now)) 0
+              ≡ value now.args.wide.old + times * value now.modulus.now));
+  loop-i-measure = λ now. length now.modulus - now.i;
+}
+
+abbrev pub dividing-rest_by_digit : asked_for.dividing-rest_by_digit-given
+dividing-rest_by_digit = record {
+  loop-i = λ now.
+      (now.i ≤ length now.digits.now)
+      × (now.rest < now.divisor)
+      × ((times : ℕ)
+          × (value now.digits.now
+              ≡ (times * now.divisor + now.rest) * weight now.i + value_below now.digits.now now.i));
+  loop-i-measure = λ now. now.i;
+}
+
+abbrev pub reciprocal-divide_by_inverse : asked_for.reciprocal-divide_by_inverse-given
+reciprocal-divide_by_inverse = record {
+  loop-rest = λ now. now.quotient * now.divisor + now.rest ≡ now.high * 2 ^ 64 + now.low;
+  loop-rest-measure = λ now. now.rest;
+}
+
+abbrev pub constant-to_bytes_whole : asked_for.constant-to_bytes_whole-given
+constant-to_bytes_whole = record {
+  loop-i = λ now.
+      (now.i ≤ length now.digits.now)
+      × (length now.bytes ≡ 8 * now.i)
+      × (lowest_first 256 now.bytes ≡ value_below now.digits.now now.i);
+  loop-i-measure = λ now. length now.digits - now.i;
+}

@@ -1,0 +1,138 @@
+// Copyright 2026 The num-bigint-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Sums, differences and shifts that take as much room as they need. The results have no zeros at the top.
+
+use crate::adding::{add_at, subtract_at};
+use crate::bits::has_bit;
+use crate::comparing::trim;
+use crate::count;
+use crate::scaling::{shift_down, shift_up};
+
+/// Puts zeros at the top until there are `len` digits.
+#[inline]
+pub(crate) fn lengthen(digits: &mut Vec<u64>, len: usize)
+    requires { specs.AreDigits digits.old }
+    ensures room { specs.AreDigits digits.new × len ≤ length digits.new }
+    ensures { specs.value digits.new ≡ specs.value digits.old }
+{
+    if digits.len() < len {
+        digits.resize(len, 0);
+    }
+}
+
+/// Adds `other` in place.
+pub fn add_to(digits: &mut Vec<u64>, other: &[u64])
+    requires { specs.AreDigits digits.old × specs.AreDigits other.now }
+    ensures { specs.Writes digits.new (specs.value digits.old + specs.value other.now) }
+{
+    lengthen(digits, other.len());
+    add_and_carry(digits, 0, other);
+    trim(digits);
+}
+
+/// Adds `other`, moved up by `at` digits. What is carried out of the top makes one digit more.
+fn add_and_carry(digits: &mut Vec<u64>, at: usize, other: &[u64])
+    requires { specs.AreDigits digits.old × specs.AreDigits other.now }
+    requires room { at + length other.now ≤ length digits.old }
+    ensures {
+        specs.AreDigits digits.new
+        × (specs.value digits.new ≡ specs.value digits.old + specs.value other.now * specs.weight at)
+    }
+{
+    if add_at(digits, at, other) {
+        digits.push(1);
+    }
+}
+
+/// `x + y`
+pub fn sum(x: &[u64], y: &[u64]) -> Vec<u64>
+    requires { specs.AreDigits x.now × specs.AreDigits y.now }
+    ensures { specs.Writes result (specs.value x.now + specs.value y.now) }
+{
+    let (long, short) = if x.len() < y.len() { (y, x) } else { (x, y) };
+    let mut sum = Vec::with_capacity(count(long) + 1);
+    sum.extend_from_slice(long);
+    add_and_carry(&mut sum, 0, short);
+    trim(&mut sum);
+    sum
+}
+
+/// Makes the bit that counts `2^i` a 1 or a 0.
+pub fn set_bit(digits: &mut Vec<u64>, i: u64, value: bool)
+    requires { specs.AreDigits digits.old × specs.IsTrimmed digits.old }
+    ensures {
+        specs.AreDigits digits.new × specs.IsTrimmed digits.new
+        × (specs.value digits.new + cond (specs.test_bit (specs.value digits.old) i) (2 ^ i) 0
+            ≡ specs.value digits.old + cond value (2 ^ i) 0)
+    }
+{
+    if has_bit(digits, i) == value {
+        return;
+    }
+    let at = (i / 64) as usize;
+    let one = 1 << (i % 64);
+    if value {
+        lengthen(digits, at + 1);
+        add_and_carry(digits, at, &[one]);
+    } else {
+        subtract_at(digits, at, &[one]);
+    }
+    trim(digits);
+}
+
+/// Takes `other` away in place. There has to be enough.
+pub fn subtract_from(digits: &mut Vec<u64>, other: &[u64])
+    requires { specs.AreDigits digits.old × specs.AreDigits other.now × specs.IsTrimmed other.now }
+    requires enough { specs.value other.now ≤ specs.value digits.old }
+    ensures { specs.Writes digits.new (specs.value digits.old - specs.value other.now) }
+{
+    subtract_at(digits, 0, other);
+    trim(digits);
+}
+
+/// `digits * 2^bits`.
+pub fn shifted_up(digits: &[u64], bits: u64) -> Vec<u64>
+    requires { specs.AreDigits digits.now }
+    ensures { specs.Writes result (specs.value digits.now * 2 ^ bits) }
+{
+    if digits.is_empty() {
+        return Vec::new();
+    }
+    let whole = (bits / 64) as usize;
+    let mut shifted = Vec::with_capacity(whole + count(digits) + 1);
+    shifted.resize(whole, 0);
+    shifted.extend_from_slice(digits);
+    let carry = shift_up(&mut shifted[whole..], (bits % 64) as u32);
+    shifted.push(carry);
+    trim(&mut shifted);
+    shifted
+}
+
+/// `digits / 2^bits`, rounded down.
+pub fn shifted_down(digits: &[u64], bits: u64) -> Vec<u64>
+    requires { specs.AreDigits digits.now }
+    ensures { specs.Writes result (specs.value digits.now / 2 ^ bits) }
+{
+    let whole = (bits / 64) as usize;
+    if whole >= digits.len() {
+        return Vec::new();
+    }
+    let mut shifted = digits[whole..].to_vec();
+    shift_down(&mut shifted, (bits % 64) as u32);
+    trim(&mut shifted);
+    shifted
+}
+
+/// `digits / 2^bits`, in place.
+pub fn shift_down_by(digits: &mut Vec<u64>, bits: u64)
+    requires { specs.AreDigits digits.old }
+    ensures { specs.Writes digits.new (specs.value digits.old / 2 ^ bits) }
+{
+    if bits < 64 {
+        shift_down(digits, bits as u32);
+        trim(digits);
+    } else {
+        *digits = shifted_down(digits, bits);
+    }
+}

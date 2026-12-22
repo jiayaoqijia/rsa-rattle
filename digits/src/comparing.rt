@@ -1,0 +1,55 @@
+// Copyright 2026 The num-bigint-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Which of two numbers is greater, and zeros at the top.
+
+use std::cmp::Ordering;
+
+ghost { from native.List use get_or };
+
+/// The digit at `i`, or 0 past the top.
+#[inline]
+fn digit(digits: &[u64], i: usize) -> u64
+    ensures { result ≡ get_or digits.now i 0 }
+{
+    if i < digits.len() { digits[i] } else { 0 }
+}
+
+/// Compares the numbers. Either may have zeros at the top.
+pub fn compare(a: &[u64], b: &[u64]) -> Ordering
+    requires { specs.AreDigits a.now × specs.AreDigits b.now }
+    ensures { result ≡ specs.cmp.nat_cmp (specs.value a.now) (specs.value b.now) }
+{
+    let mut i = if a.len() < b.len() { b.len() } else { a.len() };
+    while i > 0 {
+        i -= 1;
+        let (x, y) = (digit(a, i), digit(b, i));
+        if x != y {
+            return if x < y { Ordering::Less } else { Ordering::Greater };
+        }
+    }
+    Ordering::Equal
+}
+
+/// Drops the zeros at the top.
+pub fn trim(digits: &mut Vec<u64>)
+    requires { specs.AreDigits digits.old }
+    ensures { specs.Writes digits.new (specs.value digits.old) }
+{
+    let count = needed(digits);
+    digits.truncate(count);
+}
+
+/// How many digits are left without the zeros at the top.
+#[inline]
+fn needed(digits: &[u64]) -> usize
+    ensures within { result ≤ length digits.now }
+    ensures zeros { (i : ℕ) → result ≤ i → get_or digits.now i 0 ≡ 0 }
+    ensures top { 0 < result → 0 < get_or digits.now (result - 1) 0 }
+{
+    let mut count = digits.len();
+    while count > 0 && digits[count - 1] == 0 {
+        count -= 1;
+    }
+    count
+}

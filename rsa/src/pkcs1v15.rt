@@ -1,0 +1,110 @@
+// Copyright 2026 The rsa-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! RSASSA-PKCS1-v1_5, RFC 8017 section 8.2.
+
+use std::marker::Model;
+
+use crate::boxed::BoxedUint;
+use crate::hash::Hash;
+use crate::key::{PrivateKey, PublicKey};
+use crate::{Error, Result};
+
+ghost { from native.Bool use leb, ltb };
+
+/// The scheme: the length that a digest has to have, if any, and the prefix that goes before it.
+#[derive(Clone, Drop)]
+pub struct Pkcs1v15Sign {
+    pub hash_len: Option<usize>,
+    pub prefix: Vec<u8>,
+}
+
+impl Model for Pkcs1v15Sign {
+    ghost Value = { Option ℕ × List ℕ };
+    ghost Pkcs1v15Sign = { λ hash_len prefix. (hash_len, prefix) };
+}
+
+/// EM = 0x00 || 0x01 || PS || 0x00 || T, in `k` bytes, with T = prefix || hashed.
+fn pad(prefix: &[u8], hashed: &[u8], k: usize) -> Vec<u8>
+    requires { length prefix.now + length hashed.now + 11 ≤ k }
+    ensures { result ≡ specs.pkcs1v15_em (prefix.now ++ hashed.now) k }
+{
+    let mut em = vec![0, 1];
+    let mut ps = vec![0xff; k - prefix.len() - hashed.len() - 3];
+    em.append(&mut ps);
+    em.push(0);
+    em.extend_from_slice(prefix);
+    em.extend_from_slice(hashed);
+    em
+}
+
+impl Pkcs1v15Sign {
+    /// The scheme for a digest of the hash, with its prefix. The Rust crate writes `new::<Sha256>()`.
+    pub fn new(hash: Hash) -> Pkcs1v15Sign
+        ensures { result ≡ (Some (specs.hash_len hash), specs.digest_prefix hash) }
+    {
+        Pkcs1v15Sign { hash_len: Some(hash.output_size()), prefix: hash.prefix() }
+    }
+
+    /// The scheme for bytes of any length, which are signed as they are.
+    pub fn new_unprefixed() -> Pkcs1v15Sign
+        ensures { result ≡ (None, []) }
+    {
+        Pkcs1v15Sign { hash_len: None, prefix: Vec::new() }
+    }
+
+    /// Checks the signature of the digest, by RFC 8017 section 8.2.2.
+    pub fn verify(&self, key: &PublicKey, hashed: &[u8], sig: &[u8]) -> Result<()>
+        ensures hashed { (result ≡ Err types.InputNotHashed) ↔ (specs.not_hashed self.now.0 hashed.now ≡ true) }
+        ensures accepts {
+            (result ≡ Ok tt)
+              ↔ (specs.not_hashed self.now.0 hashed.now ≡ false)
+                × specs.Pkcs1v15Accepts key.now.0 key.now.1 key.now.2 (self.now.1 ++ hashed.now) sig.now
+        }
+        ensures { (result ≡ Ok tt) ⊎ (result ≡ Err types.InputNotHashed) ⊎ (result ≡ Err types.Verification) }
+    {
+        if let Some(len) = self.hash_len {
+            if hashed.len() != len {
+                return Err(Error::InputNotHashed);
+            }
+        }
+        let k = key.size();
+        if sig.len() != k {
+            return Err(Error::Verification);
+        }
+        let s = BoxedUint::from_be_slice_vartime(sig);
+        if !s.less_than(key.n()) {
+            return Err(Error::Verification);
+        }
+        if k < 11 || k - 11 < self.prefix.len() || k - 11 - self.prefix.len() < hashed.len() {
+            return Err(Error::Verification);
+        }
+        let m = s.pow_mod(key.e(), key.n());
+        let em = match m.to_octets(k) {
+            Some(em) => em,
+            None => return Err(Error::Verification),
+        };
+        if em == pad(&self.prefix, hashed, k) { Ok(()) } else { Err(Error::Verification) }
+    }
+
+    /// The signature of the digest, by RFC 8017 section 8.2.1. The Rust crate can blind the key with a random
+    /// number; this port can't.
+    pub fn sign(&self, key: &PrivateKey, hashed: &[u8]) -> Result<Vec<u8>>
+        ensures {
+            result ≡ specs.pkcs1v15_sign key.now.0 key.now.1 key.now.2 key.now.3 self.now.0
+                (self.now.1 ++ hashed.now) hashed.now
+        }
+    {
+        if let Some(len) = self.hash_len {
+            if hashed.len() != len {
+                return Err(Error::InputNotHashed);
+            }
+        }
+        let k = key.size();
+        if k < 11 || k - 11 < self.prefix.len() || k - 11 - self.prefix.len() < hashed.len() {
+            return Err(Error::MessageTooLong);
+        }
+        let em = pad(&self.prefix, hashed, k);
+        key.sign_number(&BoxedUint::from_be_slice_vartime(&em))
+    }
+}

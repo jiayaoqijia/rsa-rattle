@@ -1,0 +1,274 @@
+// Copyright 2026 The rsa-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Public and private keys from their numbers, with the checks of the Rust crate.
+
+use std::marker::Model;
+
+use crate::boxed::{BoxedUint, octets_of_words};
+use crate::{Error, Result};
+
+ghost { from native.Bool use eqb, leb, ltb };
+ghost { from native.List use get_or };
+
+/// `n` and `e`. `n` is odd, and has `bits` bits.
+#[derive(Clone, Drop)]
+pub struct PublicKey {
+    pub(crate) n: BoxedUint,
+    pub(crate) e: BoxedUint,
+    pub(crate) bits: usize,
+    ghost sized: { specs.IsWidth bits n × (n % 2 ≡ 1) × (bits < 2 ^ 32) },
+}
+
+impl Model for PublicKey {
+    ghost Value = { ℕ × ℕ × ℕ };
+    ghost PublicKey = { λ n e bits. (n, e, bits) };
+}
+
+/// `n`, `e` and `d`, which passed the checks of `from_components`. `n` is odd, and has `bits` bits.
+#[derive(Clone, Drop)]
+pub struct PrivateKey {
+    pub(crate) public: PublicKey,
+    pub(crate) d: BoxedUint,
+}
+
+impl Model for PrivateKey {
+    ghost Value = { ℕ × ℕ × ℕ × ℕ };
+    ghost PrivateKey = { λ public d. (public.0, public.1, d, public.2) };
+}
+
+impl PublicKey {
+    /// The smallest modulus that `new` accepts, in bits.
+    pub const MIN_SIZE: usize = 1024;
+    /// The largest modulus that `new` accepts, in bits.
+    pub const MAX_SIZE: usize = 8192;
+
+    /// A key with a modulus of 1024 to 8192 bits.
+    pub fn new(n: BoxedUint, e: BoxedUint) -> Result<PublicKey>
+        ensures { (w : ℕ) → specs.IsWidth w n → specs.forget result ≡ specs.public_key_check n e w 1024 8192 }
+        ensures ok { (key : ℕ × ℕ × ℕ) → result ≡ Ok key → (key.0 ≡ n) × (key.1 ≡ e) × specs.IsWidth key.2 n }
+    {
+        PublicKey::new_with_size_limits(n, e, 1024, 8192)
+    }
+
+    /// A key with a modulus of `min` to `max` bits. The Rust crate takes a range.
+    pub fn new_with_size_limits(n: BoxedUint, e: BoxedUint, min: usize, max: usize) -> Result<PublicKey>
+        ensures { (w : ℕ) → specs.IsWidth w n → specs.forget result ≡ specs.public_key_check n e w min max }
+        ensures ok { (key : ℕ × ℕ × ℕ) → result ≡ Ok key → (key.0 ≡ n) × (key.1 ≡ e) × specs.IsWidth key.2 n }
+    {
+        if max < min {
+            return Err(Error::InvalidArguments);
+        }
+        let bits = n.bits();
+        if bits < min as u64 {
+            return Err(Error::ModulusTooSmall);
+        }
+        if bits > max as u64 || bits >= 1 << 32 {
+            return Err(Error::ModulusTooLarge);
+        }
+        check_public(&n, &e)?;
+        Ok(PublicKey { n, e, bits: bits as usize })
+    }
+
+    pub fn n(&self) -> &BoxedUint
+        ensures { result.now ≡ self.now.0 }
+        ensures odd { result.now % 2 ≡ 1 }
+        ensures fits { result.now < 256 ^ specs.octets self.now.2 }
+    {
+        &self.n
+    }
+
+    pub fn e(&self) -> &BoxedUint
+        ensures { result.now ≡ self.now.1 }
+    {
+        &self.e
+    }
+
+    /// The length of the modulus in bytes, k in RFC 8017.
+    pub fn size(&self) -> usize
+        ensures { result ≡ specs.octets self.now.2 }
+    {
+        (self.bits + 7) / 8
+    }
+}
+
+/// The checks of `check_public` in the crate.
+fn check_public(n: &BoxedUint, e: &BoxedUint) -> Result<()>
+    ensures { result ≡ specs.check_public n.now e.now }
+{
+    if !e.less_than(n) || !n.is_odd() {
+        return Err(Error::InvalidModulus);
+    }
+    if !e.is_odd() {
+        return Err(Error::InvalidExponent);
+    }
+    if e.less_than(&BoxedUint::from_u64(2)) {
+        return Err(Error::PublicExponentTooSmall);
+    }
+    if BoxedUint::from_u64((1 << 33) - 1).less_than(e) {
+        return Err(Error::PublicExponentTooLarge);
+    }
+    Ok(())
+}
+
+/// The product of the primes.
+fn product(primes: &[BoxedUint]) -> BoxedUint
+    ensures { result ≡ specs.product primes.now }
+{
+    let mut all = BoxedUint::from_u64(1);
+    for p in primes {
+        all = all.times(p);
+    }
+    all
+}
+
+/// Each is odd and has at most `bits` bits.
+fn primes_fit(primes: &[BoxedUint], bits: u64) -> bool
+    ensures { result ≡ specs.primes_fit primes.now bits }
+{
+    for p in primes {
+        if !p.is_odd() || p.bits() > bits {
+            return false;
+        }
+    }
+    true
+}
+
+/// One of them is `q`.
+fn has(primes: &[BoxedUint], q: &BoxedUint) -> bool
+    ensures { result ≡ specs.has primes.now q.now }
+{
+    for p in primes {
+        if p.equals(q) {
+            return true;
+        }
+    }
+    false
+}
+
+/// One is below 2, or comes twice.
+fn bad_primes(primes: &[BoxedUint]) -> bool
+    ensures { result ≡ specs.bad_primes primes.now }
+{
+    let two = BoxedUint::from_u64(2);
+    let mut i = 0;
+    while i < primes.len() {
+        if primes[i].less_than(&two) || has(&primes[i + 1..], &primes[i]) {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// `de % (p - 1)` is 1 for each, for primes that are at least 2.
+fn inverts(de: &BoxedUint, primes: &[BoxedUint]) -> bool
+    requires { (i : ℕ) → i < length primes.now → 2 ≤ get_or primes.now i 0 }
+    ensures { result ≡ specs.inverts de.now primes.now }
+{
+    let one = BoxedUint::from_u64(1);
+    for p in primes {
+        if !de.rem(&p.less_one()).equals(&one) {
+            return false;
+        }
+    }
+    true
+}
+
+impl PrivateKey {
+    /// A key from `n`, `e`, `d` and the primes of `n`, after the checks of the Rust crate. The crate also finds two
+    /// primes from `d` if none are given; this port doesn't, and gives `NprimesTooSmall`.
+    pub fn from_components(n: BoxedUint, e: BoxedUint, d: BoxedUint, primes: Vec<BoxedUint>) -> Result<PrivateKey>
+        ensures {
+            (w : ℕ) → specs.IsWidth w n → specs.forget result ≡ specs.private_key_check n e d w primes
+        }
+        ensures ok {
+            (key : ℕ × ℕ × ℕ × ℕ) → result ≡ Ok key
+              → (key.0 ≡ n) × (key.1 ≡ e) × (key.2 ≡ d) × specs.IsWidth key.3 n
+        }
+    {
+        if !n.is_odd() {
+            return Err(Error::InvalidModulus);
+        }
+        let bits = n.bits();
+        if bits >= 1 << 32 {
+            return Err(Error::ModulusTooLarge);
+        }
+        if d.bits() > 64 * ((bits + 63) / 64) {
+            return Err(Error::InvalidExponent);
+        }
+        if primes.len() < 2 {
+            return Err(Error::NprimesTooSmall);
+        }
+        if !product(&primes).equals(&n) {
+            return Err(Error::InvalidModulus);
+        }
+        let prime_bits = if primes.len() > 2 { bits } else { (bits + 1) / 2 };
+        if !primes_fit(&primes, prime_bits) {
+            return Err(Error::InvalidPrime);
+        }
+        check_public(&n, &e)?;
+        if !d.less_than(&n) {
+            return Err(Error::InvalidExponent);
+        }
+        if bad_primes(&primes) {
+            return Err(Error::InvalidPrime);
+        }
+        if !inverts(&d.times(&e), &primes) {
+            return Err(Error::InvalidExponent);
+        }
+        Ok(PrivateKey { public: PublicKey { n, e, bits: bits as usize }, d })
+    }
+
+    pub fn n(&self) -> &BoxedUint
+        ensures { result.now ≡ self.now.0 }
+    {
+        &self.public.n
+    }
+
+    pub fn e(&self) -> &BoxedUint
+        ensures { result.now ≡ self.now.1 }
+    {
+        &self.public.e
+    }
+
+    pub fn d(&self) -> &BoxedUint
+        ensures { result.now ≡ self.now.2 }
+    {
+        &self.d
+    }
+
+    /// The length of the modulus in bytes, k in RFC 8017.
+    pub fn size(&self) -> usize
+        ensures { result ≡ specs.octets self.now.3 }
+    {
+        self.public.size()
+    }
+
+    pub fn to_public_key(&self) -> PublicKey
+        ensures { result ≡ (self.now.0, self.now.1, self.now.3) }
+    {
+        self.public.clone()
+    }
+
+    /// RSASP1, with the check of the crate: the signature `s` of the number `m`, as `k` bytes.
+    pub(crate) fn sign_number(&self, m: &BoxedUint) -> Result<Vec<u8>>
+        ensures { result ≡ specs.sign_number self.now.0 self.now.1 self.now.2 self.now.3 m.now }
+    {
+        let n = &self.public.n;
+        if !m.less_than(n) {
+            return Err(Error::Decryption);
+        }
+        // The power for the secret `d`: every bit of its words, windows of 4 bits, the whole table read each time, and
+        // as many words as `n`.
+        let words = digits::constant::power_mod_secret(&m.digits, &self.d.digits, &n.digits);
+        // The check is on the signature, which is public once it is made.
+        let mut trimmed = words.to_vec();
+        digits::trim(&mut trimmed);
+        let s = BoxedUint::of_digits(trimmed);
+        if !s.pow_mod(&self.public.e, n).equals(m) {
+            return Err(Error::Internal);
+        }
+        Ok(octets_of_words(&words, self.size()))
+    }
+}

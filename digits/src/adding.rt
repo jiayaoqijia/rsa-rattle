@@ -1,0 +1,89 @@
+// Copyright 2026 The num-bigint-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Sums and differences in place.
+
+/// Adds `other`, moved up by `at` digits. It gives what is carried out of the top.
+pub fn add_at(digits: &mut [u64], at: usize, other: &[u64]) -> bool
+    requires are_digits { specs.AreDigits digits.old × specs.AreDigits other.now }
+    requires room { at + length other.now ≤ length digits.old }
+    ensures keeps { specs.Keeps digits.old digits.new }
+    ensures {
+        specs.value digits.new + cond result (specs.weight (length digits.old)) 0
+            ≡ specs.value digits.old + specs.value other.now * specs.weight at
+    }
+{
+    let mut carry = false;
+    let mut i = 0;
+    while i < other.len() {
+        let (sum, over) = digits[at + i].carrying_add(other[i], carry);
+        digits[at + i] = sum;
+        carry = over;
+        i += 1;
+    }
+    carry_on(digits, at + i, carry)
+}
+
+/// Adds `carry` at the digit `at`.
+#[inline]
+fn carry_on(digits: &mut [u64], at: usize, mut carry: bool) -> bool
+    requires are_digits { specs.AreDigits digits.old }
+    requires room { at ≤ length digits.old }
+    ensures keeps { specs.Keeps digits.old digits.new }
+    ensures {
+        specs.value digits.new + cond result (specs.weight (length digits.old)) 0
+            ≡ specs.value digits.old + cond carry (specs.weight at) 0
+    }
+{
+    let mut i = at;
+    while carry && i < digits.len() {
+        let (sum, over) = digits[i].overflowing_add(1);
+        digits[i] = sum;
+        carry = over;
+        i += 1;
+    }
+    carry
+}
+
+/// Takes `other` away, moved up by `at` digits. It gives what is borrowed at the top, so `true` if there was too
+/// little.
+pub fn subtract_at(digits: &mut [u64], at: usize, other: &[u64]) -> bool
+    requires are_digits { specs.AreDigits digits.old × specs.AreDigits other.now }
+    requires room { at + length other.now ≤ length digits.old }
+    ensures keeps { specs.Keeps digits.old digits.new }
+    ensures {
+        specs.value digits.new + specs.value other.now * specs.weight at
+            ≡ specs.value digits.old + cond result (specs.weight (length digits.old)) 0
+    }
+{
+    let mut borrow = false;
+    let mut i = 0;
+    while i < other.len() {
+        let (left, under) = digits[at + i].borrowing_sub(other[i], borrow);
+        digits[at + i] = left;
+        borrow = under;
+        i += 1;
+    }
+    borrow_on(digits, at + i, borrow)
+}
+
+/// Takes `borrow` away at the digit `at`.
+#[inline]
+fn borrow_on(digits: &mut [u64], at: usize, mut borrow: bool) -> bool
+    requires are_digits { specs.AreDigits digits.old }
+    requires room { at ≤ length digits.old }
+    ensures keeps { specs.Keeps digits.old digits.new }
+    ensures {
+        specs.value digits.new + cond borrow (specs.weight at) 0
+            ≡ specs.value digits.old + cond result (specs.weight (length digits.old)) 0
+    }
+{
+    let mut i = at;
+    while borrow && i < digits.len() {
+        let (left, under) = digits[i].overflowing_sub(1);
+        digits[i] = left;
+        borrow = under;
+        i += 1;
+    }
+    borrow
+}

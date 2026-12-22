@@ -1,0 +1,224 @@
+-- Copyright 2026 The rsa-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- RSASSA-PSS.
+from RattleGenerated.Prelude use ThisTarget
+mod Pss {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.rsa.crate.needs {𝓁} as needs
+use Rattle.rsa.specs as specs
+from Rattle.rsa.specs.Lemmas.Bytes use appended, i2osp_length
+from Rattle.digits.specs.Lemmas.Values use found
+from Rattle.core.specs.Lemmas.Auto use auto, with_lists
+from RattleGenerated.Prelude use None, Option, Some, cond, false, inl, inr, true, ◌&&◌
+from native.Bool use eqb, ltb
+from native.Nat use mod-eq_of_lt, mod-lt
+from native.Bits use two-pow-le-two-pow
+from native.Decide use dec_lt
+from native.List use get_or-eq_default, drop, get_or, length, length-append, replicate, take
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub pss-encode-returns : needs.pss-encode-returns-goal
+pss-encode-returns known =
+    let hash = known.args.hash in
+    let m_hash = known.args.m_hash.now in
+    let salt = known.args.salt.now in
+    let len = known.args.len in
+    let h = specs.pss_h hash m_hash salt in
+    let h_len_is : known.output_size-h_len.result ≡ specs.hash_len hash = known.output_size-h_len.ensures.value in
+    let count : ((len - known.vec!len.result) - known.output_size-h_len.result) - 2 ≡ len - length salt - specs.hash_len hash - 2 =
+      omega only (known.vec!len.ensures.value, h_len_is) in
+    let zeros : known.vec!from_zero-db.result ≡ replicate (len - length salt - specs.hash_len hash - 2) 0 =
+      known.vec!from_zero-db.ensures.elements ∙ ap (λ c. replicate c 0) count in
+    let db_is : known.deref.result.now ≡ replicate (len - length salt - specs.hash_len hash - 2) 0 ++ 1 ∷ salt =
+      known.deref.ensures.value ∙ appended known.extend_from_slice.ensures.value
+        ∙ ap (λ it. it ++ salt) (known.push.ensures.value ∙ ap (λ it. it ++ [ 1 ]) zeros)
+        ∙ append_assoc _ [ 1 ] salt in
+    let h_is : known.pss_h-h.result ≡ h = known.pss_h-h.ensures.value in
+    let mask_is : known.deref-3.result.now ≡ specs.mgf1 hash h (len - specs.hash_len hash - 1) =
+      known.deref-3.ensures.value ∙ known.mgf1.ensures.value
+        ∙ ap (λ seed. specs.mgf1 hash seed ((len - known.output_size-h_len.result) - 1)) (known.deref-2.ensures.value ∙ h_is)
+        ∙ ap (λ k. specs.mgf1 hash h ((len - k) - 1)) h_len_is in
+    let masked : known.borrow-clear_top.new
+        ≡ specs.clear_top (specs.xor (replicate (len - length salt - specs.hash_len hash - 2) 0 ++ 1 ∷ salt)
+            (specs.mgf1 hash h (len - specs.hash_len hash - 1))) (8 * len - known.args.bits) =
+      known.clear_top.ensures.value
+        ∙ ap (λ it. specs.clear_top it (8 * len - known.args.bits))
+            (known.xor-em.ensures.value ∙ ap (λ b. specs.xor b known.deref-3.result.now) db_is
+              ∙ ap (specs.xor (replicate (len - length salt - specs.hash_len hash - 2) 0 ++ 1 ∷ salt)) mask_is) in
+    known.push-2.ensures.value
+      ∙ ap (λ it. it ++ [ 188 ]) (appended known.extend_from_slice-2.ensures.value)
+      ∙ ap (λ it. (known.borrow-clear_top.new ++ it) ++ [ 188 ]) (known.deref-4.ensures.value ∙ h_is)
+      ∙ ap (λ it. (it ++ h) ++ [ 188 ]) masked
+      ∙ grind only (append_assoc)
+
+-- With a salt shorter than DB.
+salt_some : (db : List ℕ) (s : ℕ) → ltb s (length db) ≡ true
+    → specs.salt_start db (Some s)
+      ≡ cond (specs.all_zero (take (length db - s - 1) db) && eqb (get_or db (length db - s - 1) 0) 1)
+          (Some (length db - s)) None
+salt_some db s below =
+    ap (λ c. cond c (cond (specs.all_zero (take (length db - s - 1) db) && eqb (get_or db (length db - s - 1) 0) 1)
+          (Some (length db - s)) None) None) below
+
+pub pss-salt_start-returns : needs.pss-salt_start-returns-goal
+pss-salt_start-returns known =
+    elim known.match-salt_len.branch [
+      inl way ↦
+        let below : ltb way.in-Some.field-0 (length known.args.db.now) ≡ true =
+          grind only (way.if-salt_len-len.is, way.len.ensures.value) in
+        let db = known.args.db.now in
+        let f = way.in-Some.field-0 in
+        let same = salt_some db f below in
+        let inner : way.after-if-all_zero.value
+            ≡ cond (specs.all_zero (take (length db - f - 1) db) && eqb (get_or db (length db - f - 1) 0) 1)
+                (Some (length db - f)) None =
+          let zeros_is : way.zeros.result ≡ length db - f - 1 =
+            omega only (way.zeros.is, way.len-in-Some.ensures.value) in
+          let taken : way.index.result.now ≡ take (length db - f - 1) db =
+            grind (way.index.ensures.value, zeros_is) in
+          let zero_is : way.all_zero.result ≡ specs.all_zero (take (length db - f - 1) db) =
+            way.all_zero.ensures.value ∙ ap specs.all_zero taken in
+          elim way.after-if-all_zero.branch [
+            inl w ↦
+              let (_, at) = found db w.element-db.is in
+              w.value-is ∙ grind (zero_is, w.if-all_zero.is, at, w.if-db-eq1.is, zeros_is, w.len-then-db-eq1.ensures.value)
+          | inr w ↦
+              w.value-is ∙ elim w.not-then-all_zero.branch [
+                inl v ↦ grind (zero_is, v.if-all_zero.is)
+              | inr v ↦
+                  let (_, at) = found db v.element-db.is in
+                  grind (zero_is, v.if-all_zero.is, at, v.if-db-eq1.is, zeros_is)
+              ]
+          ] in
+        way.value-is ∙ inner ∙ sym same ∙ ap (specs.salt_start db) (sym way.in-Some.is)
+    | inr way ↦
+        let db = known.args.db.now in
+        let z = way.zeros_first-zeros.result in
+        let z_is : z ≡ specs.zeros_first db = way.zeros_first-zeros.ensures.value in
+        let inner : way.after-if-zeros-len.value ≡ cond (eqb (get_or db (specs.zeros_first db) 0) 1) (Some (suc (specs.zeros_first db))) None =
+          elim way.after-if-zeros-len.branch [
+            inl w ↦
+              let (_, at) = found db w.element-db.is in
+              w.value-is ∙ grind (z_is, at, w.if-db-eq1-then-zeros-len.is)
+          | inr w ↦
+              w.value-is ∙ elim w.not-then-zeros-len.branch [
+                inl v ↦
+                  let past : get_or db z 0 ≡ 0 =
+                    get_or-eq_default db 0 (omega only (v.if-zeros-len.is, way.len-in-None.ensures.value)) in
+                  grind (z_is, past)
+              | inr v ↦
+                  let (_, at) = found db v.element-db.is in
+                  grind (z_is, at, v.if-db-eq1-then-zeros-len.is)
+              ]
+          ] in
+        way.value-is ∙ inner ∙ ap (specs.salt_start db) (sym way.in-None.is)
+    ]
+
+-- Where a salt starts is in DB.
+pub start_fits : (db : List ℕ) (sl : Option ℕ) {st : ℕ} → specs.salt_start db sl ≡ Some st → st ≤ length db
+start_fits db (Some s) {st} is = grind only (is)
+start_fits db None {st} is =
+    let one : eqb (get_or db (specs.zeros_first db) 0) 1 ≡ true = grind only (is) in
+    let inside : specs.zeros_first db < length db =
+      elim (dec_lt (specs.zeros_first db) (length db)) [
+        yes lt ↦ lt
+      | no ge ↦ absurd (grind only (one, get_or-eq_default db 0 {n = specs.zeros_first db} (omega only (ge))))
+      ] in
+    grind only (is, one, inside)
+
+pub pss-consistent-index-in-Some-requires : needs.pss-consistent-index-in-Some-requires-goal
+pss-consistent-index-in-Some-requires known =
+    let db = known.borrow-clear_top.new in
+    let start_is : specs.salt_start db known.args.salt_len ≡ Some known.in-Some-salt_start.field-0 =
+      ap (λ it. specs.salt_start it known.args.salt_len) (sym known.deref-2.ensures.value)
+        ∙ sym known.salt_start.ensures.value ∙ known.in-Some-salt_start.is in
+    grind (start_fits db known.args.salt_len start_is, known.deref-in-Some.ensures.value)
+
+pub pss-consistent-returns-then-em-ne188 : needs.pss-consistent-returns-then-em-ne188-goal
+pss-consistent-returns-then-em-ne188 known =
+    let (_, at) = found known.args.em.now known.element-em.is in
+    (λ bad. absurd (grind only (bad)),
+     λ c. absurd (known.if-em-ne188.is (sym at ∙ ap (λ k. get_or known.args.em.now (k - 1) 0) known.len-len.ensures.value ∙ c.1)))
+
+pub pss-consistent-returns : needs.pss-consistent-returns-goal
+pss-consistent-returns known =
+    let hash = known.args.hash in
+    let m_hash = known.args.m_hash.now in
+    let em = known.args.em.now in
+    let bits = known.args.bits in
+    let sl = known.args.salt_len in
+    let hl_is : known.output_size-h_len.result ≡ specs.hash_len hash = known.output_size-h_len.ensures.value in
+    let len_is : known.len-len.result ≡ length em = known.len-len.ensures.value in
+    let least_ok : specs.hash_len hash + specs.salt_or_zero sl + 2 ≤ length em =
+      elim known.match-salt_len.branch [
+        inl way ↦ grind (way.least-is, way.in-Some.is, way.checked_add.ensures.value, way.in-Some-checked_add.is,
+          known.if-len-least.is, hl_is, len_is)
+      | inr way ↦ grind (way.least-is, way.in-None-salt_len.is, way.least.is, known.if-len-least.is, hl_is, len_is)
+      ] in
+    let last : get_or em (length em - 1) 0 ≡ 188 =
+      let (_, at) = found em known.element-em.is in
+      ap (λ k. get_or em (k - 1) 0) (sym len_is) ∙ at ∙ known.if-em-ne188.is in
+    let first : get_or em 0 0 < 2 ^ (8 - (8 * length em - bits)) =
+      let (_, at) = found em known.element-em-2.is in
+      let small : 2 ^ (8 - known.cleared.result) ≤ 2 ^ 8 = two-pow-le-two-pow _ 8 (omega only) in
+      let same : (1 * (2 ^ (8 - known.cleared.result))) % (2 ^ 32) ≡ 2 ^ (8 - known.cleared.result) =
+        mod-eq_of_lt (omega only (small)) ∙ omega only in
+      grind only (at, known.if-em-cleared.is, same, known.cleared.is, len_is) in
+    let h_is : known.index-h.result.now ≡ specs.em_h hash em =
+      known.index-h.ensures.value
+        ∙ ap (λ k. drop ((k - known.output_size-h_len.result) - 1) (take (k - 1) em)) len_is
+        ∙ ap (λ k. drop ((length em - k) - 1) (take (length em - 1) em)) hl_is in
+    let db_is : known.borrow-clear_top.new ≡ specs.pss_db hash em bits =
+      let masked : known.index.result.now ≡ specs.masked_db hash em =
+        known.index.ensures.value
+          ∙ ap (λ k. take ((k - known.output_size-h_len.result) - 1) em) len_is
+          ∙ ap (λ k. take ((length em - k) - 1) em) hl_is in
+      let mask : known.deref.result.now ≡ specs.mgf1 hash (specs.em_h hash em) (length em - specs.hash_len hash - 1) =
+        known.deref.ensures.value ∙ known.mgf1.ensures.value
+          ∙ ap (λ seed. specs.mgf1 hash seed ((known.len-len.result - known.output_size-h_len.result) - 1)) h_is
+          ∙ ap (λ k. specs.mgf1 hash (specs.em_h hash em) ((k - known.output_size-h_len.result) - 1)) len_is
+          ∙ ap (λ k. specs.mgf1 hash (specs.em_h hash em) ((length em - k) - 1)) hl_is in
+      known.clear_top.ensures.value
+        ∙ ap (λ it. specs.clear_top it known.cleared.result)
+            (known.xor-db.ensures.value ∙ ap (λ b. specs.xor b known.deref.result.now) masked
+              ∙ ap (specs.xor (specs.masked_db hash em)) mask)
+        ∙ ap (specs.clear_top (specs.xor (specs.masked_db hash em) (specs.mgf1 hash (specs.em_h hash em) (length em - specs.hash_len hash - 1))))
+            (known.cleared.is ∙ ap (λ k. 8 * k - bits) len_is) in
+    let db = specs.pss_db hash em bits in
+    let start_of : specs.salt_start db sl ≡ known.salt_start.result =
+      ap (λ it. specs.salt_start it sl) (sym db_is ∙ sym known.deref-2.ensures.value) ∙ sym known.salt_start.ensures.value in
+    elim known.match-salt_start.branch [
+      inl way ↦
+        let st = way.in-Some-salt_start.field-0 in
+        let start_is : specs.salt_start db sl ≡ Some st = start_of ∙ way.in-Some-salt_start.is in
+        let salt_is : way.index-in-Some.result.now ≡ drop st db =
+          grind (way.index-in-Some.ensures.value, way.deref-in-Some.ensures.value, db_is) in
+        let mine : way.deref-in-Some-2.result.now ≡ specs.pss_h hash m_hash (drop st db) =
+          way.deref-in-Some-2.ensures.value ∙ way.pss_h.ensures.value ∙ ap (specs.pss_h hash m_hash) salt_is in
+        (λ t.
+           let same : way.deref-in-Some-2.result.now ≡ known.index-h.result.now =
+             grind (with_lists, way.eq.ensures.value, way.value-is, t) in
+           (least_ok, last, first,
+             subst (λ it. specs.SaltMatches hash m_hash db (specs.em_h hash em) it) (sym start_is)
+               (sym mine ∙ same ∙ h_is)),
+         λ c.
+           let matches : specs.pss_h hash m_hash (drop st db) ≡ specs.em_h hash em =
+             subst (λ it. specs.SaltMatches hash m_hash db (specs.em_h hash em) it) start_is c.3 in
+           let same : way.deref-in-Some-2.result.now ≡ known.index-h.result.now = mine ∙ matches ∙ sym h_is in
+           way.value-is ∙ grind (with_lists, way.eq.ensures.value, same))
+    | inr way ↦
+        let start_is : specs.salt_start db sl ≡ None = start_of ∙ way.in-None-salt_start.is in
+        (λ t. absurd (grind only (t, way.value-is)),
+         λ c. absurd (subst (λ it. specs.SaltMatches hash m_hash db (specs.em_h hash em) it) start_is c.3))
+    ]
+
+pub pss-impl-Pss-verify-consistent-requires : needs.pss-impl-Pss-verify-consistent-requires-goal
+pss-impl-Pss-verify-consistent-requires known =
+    let (_, _, small) = known.invariant_of-key.sized in
+    let em_len : length known.deref.result.now ≡ (known.bits.result + 7) / 8 =
+      grind (known.deref.ensures.value, known.to_octets.ensures.value, known.in-Some.is,
+        i2osp_length known.pow_mod-m.result ((known.bits.result + 7) / 8)) in
+    grind only (em_len, known.bits.is, small)

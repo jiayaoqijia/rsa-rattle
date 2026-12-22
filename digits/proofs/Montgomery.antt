@@ -1,0 +1,934 @@
+-- Copyright 2026 The num-bigint-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Powers with an odd modulus.
+from RattleGenerated.Prelude use ThisTarget
+mod Montgomery {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.digits.crate.needs {𝓁} as needs
+from Rattle.digits.crate.proofs.Growing {𝓁} use resized, same_digits
+from Rattle.digits.crate.proofs.Quotients {𝓁} use copied
+from Rattle.digits.specs use AreDigits, AreZeros, IsBelow, IsWidth, Keeps, Stands, value, value_below, weight
+from Rattle.digits.specs.Lemmas.Moduli use cancel, ends_in_zero, low_zero, same_rest
+from Rattle.digits.specs.Lemmas.Places use pow_groups
+from Rattle.digits.specs.Lemmas.Values use
+    quotient_of, value-nil, value-one, digits_append, digits_drop, digits_replicate, digits_set, digits_take, found, keeps_set, split_at,
+    top_weighs, trimmed_fits, value-set, value-take, value_below-suc, value_below-zero, value_cut, value_fits,
+    weight-add, weight-suc, weight-zero, weight_in_bits, weight_pos, zeros_replicate
+from native.List use
+    drop, get_elem?, get_or, length, length-append, length-drop, length-set, length-take_of_le, replicate, set, take
+from native.Bits use bit_and-two-pow-sub-one, two-pow-le-two-pow, two-pow-lt-two-pow
+from native.Nat use
+    add-mod, div-div-eq-div-mul, div-eq_of_lt, mod-add-mod, mul-mod_left, add-mul-div_right, add-mul-mod_self_right,
+    div-add-mod', mod-le, mod-mod, mul-div_cancel, one-le-pow, pow-le-pow_right, lt_of_mul-lt-mul_right, mod-eq_of_lt,
+    mod-lt, mul-le-mul_left, mul-le-mul_right, mul-mod, pow-add, pow-suc, pow-zero, zero-mod
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- The division by 2^(64 * n)
+
+pub montgomery-reduce-loop-i-init : needs.montgomery-reduce-loop-i-init-goal
+montgomery-reduce-loop-i-init known =
+    let wide = known.args.wide.old in
+    (omega only, (known.requires.wide.0, refl), value_below-zero wide,
+      (0, weight_pos 0, omega only))
+
+-- Digits from `k` up are the same, so only what is below counts.
+same_above : (old new : List ℕ) (k n : ℕ) → ((i : ℕ) → k ≤ i → get_or new i 0 ≡ get_or old i 0)
+    → value_below new (k + n) + value_below old k ≡ value_below old (k + n) + value_below new k
+same_above old new k zero same = omega only (ap (value_below new) {x = k + 0} {y = k} (omega only),
+    ap (value_below old) {x = k + 0} {y = k} (omega only))
+same_above old new k (suc n) same =
+    let up : (xs : List ℕ)
+        → value_below xs (k + suc n) ≡ value_below xs (k + n) + get_or xs (k + n) 0 * weight (k + n) = λ xs.
+      ap (value_below xs) {y = k + n + 1} (omega only) ∙ value_below-suc xs (k + n) in
+    omega only (up old, up new, same_above old new k n same, ap (λ it. it * weight (k + n)) (same (k + n) (omega only)))
+
+one_more : (over : Bool) (w : ℕ) → cond over w 0 ≡ cond over 1 0 * w
+one_more true w = omega only
+one_more false w = omega only
+
+carried : (over : Bool) (b w : ℕ) → cond over (w * b) 0 ≡ cond over b 0 * w
+carried true b w = omega only
+carried false b w = omega only
+
+pub montgomery-reduce-loop-i-preserved : needs.montgomery-reduce-loop-i-preserved-goal
+montgomery-reduce-loop-i-preserved known =
+    let (within, keeps, zeros, (times, few_times, so_far)) = known.loop-i.invariant in
+    let (fit, some_digits, _, _, is_inverse) = known.requires.modulus in
+    let old = known.loop-i.wide in
+    let new = known.borrow-add_product.new in
+    let xs = known.args.modulus.now in
+    let m = value xs in
+    let n = length xs in
+    let i = known.loop-i.i in
+    let over = known.loop-i.over in
+    let top = known.carrying_add-top.result.0 in
+    let next = known.carrying_add-top.result.1 in
+    let carry = known.add_product-carry.result in
+    let factor = known.wrapping_mul-factor.result in
+    let at : i + known.len-few.result ≡ i + n = omega only (known.len-few.ensures.value) in
+    let w = weight i in
+    let N = weight (i + n) in
+    let ((new_fit, new_length), others) = known.add_product-carry.ensures.stays in
+    let sum = known.add_product-carry.ensures.unnamed-2 in
+    let (here, d_is) = found old known.element-wide.is in
+    let (there, e_is) = found new known.element-wide-2.is in
+    let e = known.element-wide-2.value in
+    let last = set new (known.loop-i.i + known.len-few.result) top in
+    -- What the whole comes to.
+    let above = length new - (i + n) in
+    let long : i + n + above ≡ length new = omega only (there, at) in
+    let same = same_above old new (i + n) above (λ j up. others j (inr up)) in
+    let new_total : value new + value_below old (i + n) ≡ value old + value_below new (i + n) =
+      omega only (same, ap (value_below new) long, ap (value_below old) (long ∙ new_length)) in
+    let placed : value last + e * N ≡ value new + top * N =
+      omega only (value-set new (i + known.len-few.result) top there,
+        ap (λ it. it * weight (i + known.len-few.result)) e_is,
+        ap (λ k. e * weight k) at, ap (λ k. top * weight k) at) in
+    let digits = ap (λ it. it * N) known.carrying_add-top.ensures.value in
+    let longer : weight (i + 1 + n) ≡ N * 2 ^ 64 = ap weight {y = i + n + 1} (omega only) ∙ weight-suc (i + n) in
+    let total : value last + cond next (weight (i + 1 + n)) 0
+        ≡ value old + cond over N 0 + factor * m * w =
+      omega only (placed, new_total, sum, digits, one_more over N, carried next (2 ^ 64) N,
+        ap (λ it. cond next it 0) longer) in
+    let (high, split) = split_at old i here in
+    let (rest, parted) = split_at xs 0 some_digits in
+    let low = get_or xs 0 0 in
+    let d = known.element-wide.value in
+    let m_is : m ≡ low + rest * 2 ^ 64 =
+      omega only (parted, value_below-zero xs, ap (λ it. (low + rest * 2 ^ 64) * it) weight-zero) in
+    let factor_is : factor ≡ d * known.args.inverse % 2 ^ 64 = known.wrapping_mul-factor.ensures.value in
+    let ends : (d + factor * m) % 2 ^ 64 ≡ 0 =
+      ap (λ it. (d + it * m) % 2 ^ 64) factor_is ∙ ends_in_zero (omega only) m_is is_inverse in
+    let z = (d + factor * m) / 2 ^ 64 in
+    let lowest : (d + factor * m) * w ≡ z * 2 ^ 64 * w =
+      ap (λ it. it * w) (omega only (div-add-mod' (d + factor * m) (2 ^ 64), ends)) in
+    let inside : i + 1 ≤ length last =
+      omega only (length-set new (i + known.len-few.result) top, there) in
+    let cut = value_cut last (i + 1) inside in
+    let hl = value (drop (i + 1) last) in
+    let lasts : AreDigits last = digits_set new_fit known.carrying_add-top.range-field-0 in
+    let v = weight (i + 1) in
+    let low_is : value_below last (i + 1) + (hl + cond next 1 0 * weight n) * v
+        ≡ (z + high + cond over 1 0 * weight (n - 1)) * v =
+      omega only (total, cut, value-take last (i + 1) inside, split, lowest, zeros,
+        ap (λ it. it * w) d_is,
+        one_more next (weight (i + 1 + n)), ap (λ it. cond next 1 0 * it) (weight-add (i + 1) n),
+        one_more over N, ap (λ it. cond over 1 0 * it)
+            (ap weight {x = i + n} {y = i + 1 + (n - 1)} (omega only (some_digits))
+          ∙ weight-add (i + 1) (n - 1)),
+        ap (λ it. (z + high) * it) (weight-suc i)) in
+    let cleared : value_below last (i + 1) ≡ 0 =
+      low_zero (hl + cond next 1 0 * weight n) (z + high + cond over 1 0 * weight (n - 1))
+        (value_fits last (i + 1) lasts) low_is in
+    let more : (times + factor * w < v) =
+      omega only (few_times, weight-suc i,
+        mul-le-mul_right w (known.wrapping_mul-factor.range)) in
+    subst (λ k. (k ≤ n) × Keeps known.args.wide.old last × (value_below last k ≡ 0)
+        × ((x : ℕ) × (x < weight k) × (value last + cond next (weight (k + n)) 0 ≡ value known.args.wide.old + x * m)))
+      (sym known.i.is)
+      (omega only (known.loop-i-test.is, known.len-few.ensures.value),
+        keeps_set {now = new} (new_fit, new_length ∙ keeps.1) known.carrying_add-top.range-field-0,
+        cleared,
+        (times + factor * w, more, omega only (total, so_far)))
+
+last_digits : (wide : List ℕ) (n : ℕ) → length wide ≡ 2 * n → value_below wide n ≡ 0
+    → value wide ≡ value (drop n wide) * weight n
+last_digits wide n long zeros =
+    let inside : n ≤ length wide = omega only (long) in
+    omega only (value_cut wide n inside, value-take wide n inside, zeros)
+
+-- What is left at the end, with the 1 above it, is less than twice the modulus.
+mod _ {wide old : List ℕ} {n m times : ℕ} (over : Bool) (long : length wide ≡ 2 * n) (zeros : value_below wide n ≡ 0)
+    (few_times : times < weight n) (so_far : value wide + cond over (weight (n + n)) 0 ≡ value old + times * m) where
+  all_of_it : (value (drop n wide) + cond over (weight n) 0) * weight n ≡ value old + times * m
+  all_of_it =
+      omega only (so_far, last_digits wide n long zeros, one_more over (weight (n + n)),
+        ap (λ it. (value (drop n wide) + it) * weight n) (one_more over (weight n)),
+        ap (λ it. cond over 1 0 * it) (weight-add n n))
+
+  below_twice : value old < m * weight n → value (drop n wide) + cond over (weight n) 0 < 2 * m
+  below_twice small =
+      lt_of_mul-lt-mul_right (weight n)
+        (omega only (all_of_it, small, mul-le-mul_right m few_times))
+
+done : {i few n : ℕ} → few ≡ n → few ≤ i → i ≤ n → i ≡ n
+done few_is end within = omega only (few_is, end, within)
+
+pub montgomery-reduce-settle-requires-clause-are_digits : needs.montgomery-reduce-settle-requires-clause-are_digits-goal
+montgomery-reduce-settle-requires-clause-are_digits known =
+    let (_, keeps, _, _) = known.loop-i.invariant in
+    (subst AreDigits (sym known.index.ensures.value.0) (digits_drop known.len-few.result keeps.0),
+      known.requires.modulus.0)
+
+pub montgomery-reduce-settle-requires-clause-small : needs.montgomery-reduce-settle-requires-clause-small-goal
+montgomery-reduce-settle-requires-clause-small known =
+    let (within, keeps, zeros, (times, few_times, so_far)) = known.loop-i.invariant in
+    let n = length known.args.modulus.now in
+    let few : known.len-few.result ≡ n = known.len-few.ensures.value in
+    let end = done few known.loop-i-test.is within in
+    let upper : known.index.result.old ≡ drop n known.loop-i.wide =
+      known.index.ensures.value.0 ∙ ap (λ k. drop k known.loop-i.wide) few in
+    subst (λ it. value it + cond known.loop-i.over (weight n) 0 < 2 * value known.args.modulus.now) (sym upper)
+      (below_twice known.loop-i.over (keeps.1 ∙ known.requires.wide.1)
+        (subst (λ k. value_below known.loop-i.wide k ≡ 0) end zeros)
+        (subst (λ k. times < weight k) end few_times)
+        (ap (λ k. value known.loop-i.wide + cond known.loop-i.over (weight (k + n)) 0) (sym end) ∙ so_far)
+        known.requires.small)
+
+mod _ (known : needs.montgomery-reduce-known-11) where
+  few_is : known.len-few.result ≡ length known.args.modulus.now
+  few_is = known.len-few.ensures.value
+
+  -- `wide` is cut into its halves and put together again.
+  cut_and_joined :
+      (known.index.result.old ≡ drop (length known.args.modulus.now) known.loop-i.wide)
+      × (drop (length known.args.modulus.now) known.args.wide.new ≡ known.borrow.new)
+      × Keeps known.args.wide.old known.args.wide.new
+  cut_and_joined =
+      let n = length known.args.modulus.now in
+      let old = known.loop-i.wide in
+      let (_, keeps, _, _) = known.loop-i.invariant in
+      let (upper, joined) = known.index.ensures.value in
+      let new = known.borrow.new in
+      let inside : n ≤ length old = omega only (keeps.1, known.requires.wide.1) in
+      let short : length (take n old) ≡ n = length-take_of_le n old inside in
+      let is : known.args.wide.new ≡ take n old ++ new =
+        known.end-wide ∙ joined ∙ ap (λ k. take k old ++ known.index.result.new) few_is
+        ∙ ap (λ it. take n old ++ it) known.end-value in
+      let (new_fit, new_long) = known.settle.ensures.keeps in
+      let cut = upper ∙ ap (λ k. drop k old) few_is in
+      (cut,
+        ap (drop n) is ∙ drop_all (take n old) new n short,
+        (subst AreDigits (sym is) (digits_append (digits_take n keeps.0) new_fit),
+          ap length is ∙ length-append (take n old) new
+            ∙ omega only (short, new_long, ap length cut, length-drop n old, inside, keeps.1)))
+    where
+      drop_all : (xs ys : List ℕ) (n : ℕ) → length xs ≡ n → drop n (xs ++ ys) ≡ ys
+      drop_all [] ys n long = ap (λ k. drop k ys) (sym long)
+      drop_all (x ∷ xs) ys zero long = absurd (omega only (long))
+      drop_all (x ∷ xs) ys (suc n) long = drop_all xs ys n (omega only (long))
+
+pub montgomery-reduce-returns-clause-keeps : needs.montgomery-reduce-returns-clause-keeps-goal
+montgomery-reduce-returns-clause-keeps known = (cut_and_joined known).2
+
+pub montgomery-reduce-returns-clause-less : needs.montgomery-reduce-returns-clause-less-goal
+montgomery-reduce-returns-clause-less known =
+    subst (λ it. value it < value known.args.modulus.now) (sym (cut_and_joined known).1) known.settle.ensures.less
+
+pub montgomery-reduce-returns-clause-unnamed-3 : needs.montgomery-reduce-returns-clause-unnamed-3-goal
+montgomery-reduce-returns-clause-unnamed-3 known =
+    let (within, keeps, zeros, (times, few_times, so_far)) = known.loop-i.invariant in
+    let n = length known.args.modulus.now in
+    let m = value known.args.modulus.now in
+    let w = weight n in
+    let (upper, lower, _) = cut_and_joined known in
+    let end = done known.len-few.ensures.value known.loop-i-test.is within in
+    let over = known.loop-i.over in
+    let whole = all_of_it over (keeps.1 ∙ known.requires.wide.1)
+      (subst (λ k. value_below known.loop-i.wide k ≡ 0) end zeros)
+      (subst (λ k. times < weight k) end few_times)
+      (ap (λ k. value known.loop-i.wide + cond over (weight (k + n)) 0) (sym end) ∙ so_far) in
+    ap (λ it. value it * w % m) lower
+    ∙ elim known.settle.ensures.unnamed-3 [
+        inl same ↦ same_rest 0 times
+          (omega only (ap (λ it. it * w) same, ap (λ it. (value it + cond over w 0) * w) upper, whole))
+      | inr less ↦ same_rest w times
+          (omega only (ap (λ it. it * w) less, ap (λ it. (value it + cond over w 0) * w) upper, whole))
+      ]
+
+-- ---- At most one modulus too much
+
+-- The modulus is always taken away, and added back under a mask if it was too much.
+settled_masked : (over under carry : Bool) {old mid new m w r : ℕ} → old + cond over w 0 < 2 * m
+    → mid + m ≡ old + cond under w 0 → m < w → mid < w → new < w
+    → r ≡ (cond over 1 0 + 2 ^ 64 - cond under 1 0) % 2 ^ 64
+    → new + cond carry w 0 ≡ mid + cond (eqb r 0) 0 m
+    → (new < m) × ((new ≡ old + cond over w 0) ⊎ (new + m ≡ old + cond over w 0))
+settled_masked true true false {m = m} {r = r} small taken fits mid_fits new_fits r_is added =
+    let fixed : cond (eqb r 0) 0 m ≡ 0 = ap (λ k. cond (eqb k 0) 0 m) {y = 0} (omega only (r_is)) in
+    (omega only (small, taken, fits, added, fixed), inr (omega only (taken, added, fixed)))
+settled_masked true true true {m = m} {r = r} small taken fits mid_fits new_fits r_is added =
+    let fixed : cond (eqb r 0) 0 m ≡ 0 = ap (λ k. cond (eqb k 0) 0 m) {y = 0} (omega only (r_is)) in
+    absurd (omega only (small, taken, fits, added, fixed))
+settled_masked true false carry small taken fits mid_fits new_fits r_is added =
+    absurd (omega only (small, taken, fits))
+settled_masked false true true {m = m} {r = r} small taken fits mid_fits new_fits r_is added =
+    let fixed : cond (eqb r 0) 0 m ≡ m = ap (λ k. cond (eqb k 0) 0 m) {y = 2 ^ 64 - 1} (omega only (r_is)) in
+    (omega only (taken, mid_fits, added, fixed), inl (omega only (taken, added, fixed)))
+settled_masked false true false {m = m} {r = r} small taken fits mid_fits new_fits r_is added =
+    let fixed : cond (eqb r 0) 0 m ≡ m = ap (λ k. cond (eqb k 0) 0 m) {y = 2 ^ 64 - 1} (omega only (r_is)) in
+    absurd (omega only (taken, new_fits, added, fixed))
+settled_masked false false false {m = m} {r = r} small taken fits mid_fits new_fits r_is added =
+    let fixed : cond (eqb r 0) 0 m ≡ 0 = ap (λ k. cond (eqb k 0) 0 m) {y = 0} (omega only (r_is)) in
+    (omega only (small, taken, added, fixed), inr (omega only (taken, added, fixed)))
+settled_masked false false true {m = m} {r = r} small taken fits mid_fits new_fits r_is added =
+    let fixed : cond (eqb r 0) 0 m ≡ 0 = ap (λ k. cond (eqb k 0) 0 m) {y = 0} (omega only (r_is)) in
+    absurd (omega only (mid_fits, added, fixed))
+
+-- Whether the modulus was too much: the mask is all ones or none.
+mask_is : (over under : Bool) {old mid m w r : ℕ} → old + cond over w 0 < 2 * m
+    → mid + m ≡ old + cond under w 0 → m < w
+    → r ≡ (cond over 1 0 + 2 ^ 64 - cond under 1 0) % 2 ^ 64 → (r ≡ 0) ⊎ (r ≡ 2 ^ 64 - 1)
+mask_is true true small taken fits r_is = inl (omega only (r_is))
+mask_is true false small taken fits r_is = absurd (omega only (small, taken, fits))
+mask_is false true small taken fits r_is = inr (omega only (r_is))
+mask_is false false small taken fits r_is = inl (omega only (r_is))
+
+pub montgomery-settle-add_masked-requires-clause-mask : needs.montgomery-settle-add_masked-requires-clause-mask-goal
+montgomery-settle-add_masked-requires-clause-mask known =
+    let m = known.args.modulus.now in
+    let same = known.requires.unnamed-2 in
+    mask_is known.args.over known.subtract-under.result known.requires.small
+      (known.subtract-under.ensures.unnamed-2
+        ∙ ap (λ n. value known.args.digits.old + cond known.subtract-under.result (weight n) 0) {y = length m} same)
+      (value_fits m (length m) known.requires.are_digits.1) known.wrapping_sub-mask.ensures.value
+
+mod _ (known : needs.montgomery-settle-known-3) where
+  settle_is : (value known.args.digits.new < value known.args.modulus.now)
+      × ((value known.args.digits.new
+          ≡ value known.args.digits.old + cond known.args.over (weight (length known.args.modulus.now)) 0)
+        ⊎ (value known.args.digits.new + value known.args.modulus.now
+          ≡ value known.args.digits.old + cond known.args.over (weight (length known.args.modulus.now)) 0))
+  settle_is =
+      let old = known.args.digits.old in
+      let m = known.args.modulus.now in
+      let w = weight (length m) in
+      let same = known.requires.unnamed-2 in
+      let mid = known.borrow-subtract.new in
+      let new = known.borrow-add_masked.new in
+      let (mid_fit, mid_long) = known.subtract-under.ensures.keeps in
+      let (new_fit, new_long) = known.add_masked.ensures.keeps in
+      let mid_fits : value mid < w =
+        subst (λ n. value mid < weight n) (mid_long ∙ same) (value_fits mid (length mid) mid_fit) in
+      let new_fits : value new < w =
+        subst (λ n. value new < weight n) (new_long ∙ mid_long ∙ same) (value_fits new (length new) new_fit) in
+      let added = known.add_masked.ensures.unnamed-2 in
+      subst (λ it. (value it < value m)
+          × ((value it ≡ value old + cond known.args.over w 0) ⊎ (value it + value m ≡ value old + cond known.args.over w 0)))
+        (sym known.end-digits)
+        (settled_masked known.args.over known.subtract-under.result known.add_masked.result known.requires.small
+          (known.subtract-under.ensures.unnamed-2
+            ∙ ap (λ n. value old + cond known.subtract-under.result (weight n) 0) {y = length m} same)
+          (value_fits m (length m) known.requires.are_digits.1) mid_fits new_fits
+          known.wrapping_sub-mask.ensures.value
+          (ap (λ n. value new + cond known.add_masked.result (weight n) 0) (sym (mid_long ∙ same)) ∙ added))
+
+pub montgomery-settle-returns-clause-less : needs.montgomery-settle-returns-clause-less-goal
+montgomery-settle-returns-clause-less known = (settle_is known).0
+
+pub montgomery-settle-returns-clause-unnamed-3 : needs.montgomery-settle-returns-clause-unnamed-3-goal
+montgomery-settle-returns-clause-unnamed-3 known = (settle_is known).1
+
+-- ---- Products
+
+modulus_pos : {m : ℕ} → m % 2 ≡ 1 → 0 < m
+modulus_pos {m = zero} odd = absurd (omega only (odd, zero-mod 2))
+modulus_pos {m = suc n} _ = omega only
+
+pub montgomery-product_mod-multiply-requires-clause-zeros :
+    needs.montgomery-product_mod-multiply-requires-clause-zeros-goal
+montgomery-product_mod-multiply-requires-clause-zeros known =
+    subst AreZeros (sym (same_digits
+        (replicate (length known.args.wide.old) 0) known.borrow-fill.new known.fill.ensures.value))
+      (zeros_replicate (length known.args.wide.old))
+
+pub montgomery-product_mod-reduce-requires-clause-small : needs.montgomery-product_mod-reduce-requires-clause-small-goal
+montgomery-product_mod-reduce-requires-clause-small known =
+    let a = value known.args.a.now in
+    let b = value known.args.b.now in
+    let m = value known.args.modulus.now in
+    let w = weight (length known.args.modulus.now) in
+    let b_fits : b < w =
+      subst (λ n. b < weight n) known.requires.b.1
+          (value_fits known.args.b.now (length known.args.b.now) known.requires.b.0) in
+    omega only (known.multiply.ensures.unnamed-2, mul-le-mul_right b known.requires.a.2,
+      mul-le-mul_left m b_fits, known.requires.a.2)
+
+-- The product of two numbers that are kept, divided once.
+pub kept_product : {m a b x y w t : ℕ} (j : ℕ) → m % 2 ≡ 1 → w ≡ 2 ^ j → a ≡ x * w % m → b ≡ y * w % m
+    → t < m → t * w % m ≡ a * b % m → t ≡ x * y * w % m
+kept_product {m} {a} {b} {x} {y} {w} {t} j odd w_is a_is b_is small same =
+    let product : t * 2 ^ j % m ≡ x * y * w * 2 ^ j % m =
+      ap (λ it. t * it % m) (sym w_is) ∙ same
+      ∙ ap (λ it. it * b % m) a_is ∙ ap (λ it. x * w % m * it % m) b_is
+      ∙ sym (mul-mod (x * w) (y * w) m)
+      ∙ ap (λ it. it % m) (omega only (ap (λ it. x * y * w * it) w_is)) in
+    sym (mod-eq_of_lt small) ∙ cancel j t (x * y * w) odd product
+
+pub montgomery-product_mod-returns-clause-below : needs.montgomery-product_mod-returns-clause-below-goal
+montgomery-product_mod-returns-clause-below known =
+    let n = length known.args.modulus.now in
+    let new = known.borrow-reduce.new in
+    let inside : length new ≡ 2 * n =
+      known.borrow-reduce.length ∙ known.borrow-multiply.length ∙ known.borrow-fill.length ∙ known.requires.wide in
+    subst (λ it. IsBelow known.args.modulus.now (drop n it)) (sym known.end-wide)
+      (digits_drop n known.reduce.ensures.keeps.0, omega only (length-drop n new, inside), known.reduce.ensures.less)
+
+pub montgomery-product_mod-returns-clause-unnamed-3 : needs.montgomery-product_mod-returns-clause-unnamed-3-goal
+montgomery-product_mod-returns-clause-unnamed-3 known x y (_, _, a_is) (_, _, b_is) =
+    let n = length known.args.modulus.now in
+    let (_, _, _, odd, _) = known.requires.modulus in
+    let new = known.borrow-reduce.new in
+    let inside : length new ≡ 2 * n =
+      known.borrow-reduce.length ∙ known.borrow-multiply.length ∙ known.borrow-fill.length ∙ known.requires.wide in
+    subst (λ it. Stands known.args.modulus.now (drop n it) (x * y)) (sym known.end-wide)
+      (digits_drop n known.reduce.ensures.keeps.0, omega only (length-drop n new, inside),
+        kept_product {x = x} {y = y} (64 * n) odd (weight_in_bits n) a_is b_is known.reduce.ensures.less
+          (known.reduce.ensures.unnamed-3
+            ∙ ap (λ it. it % value known.args.modulus.now) known.multiply.ensures.unnamed-2))
+
+-- The upper half is copied.
+pub upper_copied : {new part whole : List ℕ} {few n : ℕ} → new ≡ part → part ≡ drop few whole → few ≡ n → new ≡ drop n whole
+upper_copied {whole = whole} is cut few_is = is ∙ cut ∙ ap (λ k. drop k whole) few_is
+
+pub montgomery-multiply_by-returns-clause-below : needs.montgomery-multiply_by-returns-clause-below-goal
+montgomery-multiply_by-returns-clause-below known =
+    subst (IsBelow known.args.modulus.now)
+      (sym (known.end-power
+        ∙ upper_copied known.copy_from_slice.ensures.value known.index.ensures.value known.len.ensures.value))
+      known.product_mod.ensures.below
+
+pub montgomery-multiply_by-returns-clause-unnamed-3 : needs.montgomery-multiply_by-returns-clause-unnamed-3-goal
+montgomery-multiply_by-returns-clause-unnamed-3 known x y first second =
+    subst (λ it. Stands known.args.modulus.now it (x * y))
+      (sym (known.end-power
+        ∙ upper_copied known.copy_from_slice.ensures.value known.index.ensures.value known.len.ensures.value))
+      (known.product_mod.ensures.unnamed-3 x y first second)
+
+-- One squaring more.
+pub squared : (x i : ℕ) → x ^ 2 ^ i * x ^ 2 ^ i ≡ x ^ 2 ^ (i + 1)
+squared x i =
+    sym (pow-add x (2 ^ i) (2 ^ i))
+    ∙ ap (λ n. x ^ n) (omega only (pow-suc 2 i, ap (λ n. 2 ^ n) {x = i + 1} {y = suc i} (omega only)))
+
+pub montgomery-square_times-loop-i-preserved : needs.montgomery-square_times-loop-i-preserved-goal
+montgomery-square_times-loop-i-preserved known =
+    let m = known.args.modulus.now in
+    let i = known.loop-i.i in
+    let (_, long, _, so_far) = known.loop-i.invariant in
+    let is = upper_copied known.copy_from_slice.ensures.value known.index.ensures.value known.len.ensures.value in
+    (omega only (known.i.is, known.loop-i-test.is),
+      known.product_mod.ensures.wide ∙ long,
+      subst (IsBelow m) (sym is) known.product_mod.ensures.below,
+      λ x starts.
+        let now = so_far x starts in
+        subst (λ it. Stands m it (x ^ 2 ^ known.i.result)) (sym is)
+          (subst (Stands m (drop (length m) known.borrow-product_mod.new))
+            (squared x i ∙ ap (λ n. x ^ 2 ^ n) (sym known.i.is))
+            (known.product_mod.ensures.unnamed-3 (x ^ 2 ^ i) (x ^ 2 ^ i) now now)))
+
+mod _ (known : needs.montgomery-lowered-known-3) where
+  -- With zeros at the top it is the same number.
+  with_room : Keeps known.deref_mut.result.old known.deref_mut.result.old
+      × (length known.deref_mut.result.old ≡ 2 * length known.args.modulus.now)
+      × (value known.deref_mut.result.old ≡ value known.args.kept)
+  with_room =
+      let few = known.len-few.ensures.value in
+      let (fit, long, _) = known.requires.unnamed-1 in
+      let (new_fit, new_long, same) =
+          resized {n = 2 * known.len-few.result} fit (omega only (few, long)) known.resize.ensures.value in
+      subst (λ it. Keeps it it × (length it ≡ 2 * length known.args.modulus.now) × (value it ≡ value known.args.kept))
+        (sym known.deref_mut.ensures.before)
+        ((new_fit, refl), omega only (new_long, few), same)
+
+pub montgomery-lowered-reduce-requires-clause-wide : needs.montgomery-lowered-reduce-requires-clause-wide-goal
+montgomery-lowered-reduce-requires-clause-wide known = ((with_room known).0.0, (with_room known).1)
+
+pub montgomery-lowered-reduce-requires-clause-small : needs.montgomery-lowered-reduce-requires-clause-small-goal
+montgomery-lowered-reduce-requires-clause-small known =
+    let m = value known.args.modulus.now in
+    omega only ((with_room known).2, known.requires.unnamed-1.2,
+      mul-le-mul_left m (weight_pos (length known.args.modulus.now)))
+
+mod _ (known : needs.montgomery-lowered-known-5) where
+  upper_half : known.to_vec-x.result ≡ drop (length known.args.modulus.now) known.deref_mut.result.new
+  upper_half =
+      copied known.to_vec-x.ensures.value ∙ known.index.ensures.value
+      ∙ ap (drop known.len-few.result) (known.deref.ensures.value ∙ sym known.deref_mut.ensures.after)
+      ∙ ap (λ k. drop k known.deref_mut.result.new) known.len-few.ensures.value
+
+pub montgomery-lowered-trim-requires : needs.montgomery-lowered-trim-requires-goal
+montgomery-lowered-trim-requires known =
+    subst AreDigits (sym (upper_half known))
+      (digits_drop (length known.args.modulus.now) known.reduce.ensures.keeps.0)
+
+pub montgomery-lowered-returns : needs.montgomery-lowered-returns-goal
+montgomery-lowered-returns known x (_, _, is) =
+    let n = length known.args.modulus.now in
+    let m = value known.args.modulus.now in
+    let w = weight n in
+    let (_, _, _, odd, _) = known.requires.modulus in
+    let t = value (drop n known.deref_mut.result.new) in
+    let (fit, trimmed, same) = known.trim.ensures.value in
+    let start = with_room known.at-reduce-requires-clause-wide in
+    let turned : t * 2 ^ (64 * n) % m ≡ x * 2 ^ (64 * n) % m =
+      ap (λ it. t * it % m) (sym (weight_in_bits n)) ∙ known.reduce.ensures.unnamed-3
+      ∙ ap (λ it. it % m) (start.2 ∙ is) ∙ mod-mod (x * w) m ∙ ap (λ it. x * it % m) (weight_in_bits n) in
+    (fit, trimmed,
+      same ∙ ap value (upper_half known.at-trim-requires) ∙ sym (mod-eq_of_lt known.reduce.ensures.less)
+          ∙ cancel (64 * n) t x odd turned)
+
+pub montgomery-raised-returns : needs.montgomery-raised-returns-goal
+montgomery-raised-returns known =
+    let n = length known.args.modulus.now in
+    let modulus = known.args.modulus.now in
+    let m = value modulus in
+    let few = known.len-few.ensures.value in
+    let (_, m_fit) = known.requires.are_digits in
+    let (more, _, trimmed) = known.requires.unnamed-2 in
+    let positive : 0 < m =
+      omega only (weight_pos (n - 1), top_weighs modulus (n - 1) (omega only (more)) (trimmed more)) in
+    let (fit, rest_trimmed, rest_is) = known.div_rem-rest.ensures.rest in
+    let rest = known.div_rem-rest.result.1 in
+    let moved : value known.deref.result.now ≡ value known.args.x.now * weight n =
+      ap value known.deref.ensures.value ∙ known.shifted_up.ensures.value.2
+      ∙ ap (λ it. value known.args.x.now * it) (ap (λ k. 2 ^ (64 * k)) few ∙ sym (weight_in_bits n)) in
+    let is : value rest ≡ value known.args.x.now * weight n % m = rest_is ∙ ap (λ it. it % m) moved in
+    let small : value rest < weight n =
+      omega only (is, mod-lt (value known.args.x.now * weight n) {m = m} positive, value_fits modulus n m_fit) in
+    let (new_fit, new_long, same) =
+      resized {n = known.len-few.result} fit (omega only (trimmed_fits rest n rest_trimmed small,
+          few)) known.resize.ensures.value in
+    (new_fit, new_long ∙ few, same ∙ is)
+
+-- ---- The inverse, bit by bit
+
+-- A bit of the number that is kept in 64 bits is the bit of the number itself.
+bit_of : (q i : ℕ) → i < 64 → q * 2 ^ i % 2 ^ 64 / 2 ^ i % 2 ≡ q % 2
+bit_of q i small =
+    let whole : 2 ^ 64 ≡ 2 ^ (63 - i) * 2 * 2 ^ i =
+      ap (λ n. 2 ^ n) {x = 64} {y = suc (63 - i) + i} (omega only (small)) ∙ pow-add 2 (suc (63 - i)) i
+      ∙ ap (λ it. it * 2 ^ i) (pow-suc 2 (63 - i)) in
+    let f = q * 2 ^ i / 2 ^ 64 in
+    let r = q * 2 ^ i % 2 ^ 64 in
+    let more = one-le-pow i 2 (omega only) in
+    let up : q ≡ r / 2 ^ i + f * 2 ^ (63 - i) * 2 =
+      sym (mul-div_cancel q more)
+      ∙ ap (λ it. it / 2 ^ i) {y = r + f * 2 ^ (63 - i) * 2 * 2 ^ i}
+          (omega only (div-add-mod' (q * 2 ^ i) (2 ^ 64), ap (λ it. f * it) whole))
+      ∙ add-mul-div_right r (f * 2 ^ (63 - i) * 2) more in
+    sym (add-mul-mod_self_right (r / 2 ^ i) (f * 2 ^ (63 - i)) 2) ∙ ap (λ it. it % 2) (sym up)
+
+pub montgomery-inverse_of-overflow_add-inverse : needs.montgomery-inverse_of-overflow_add-inverse-goal
+montgomery-inverse_of-overflow_add-inverse known =
+    let i = known.loop-i.i in
+    let (_, small, _) = known.loop-i.invariant in
+    let one : 1 * 2 ^ i % 2 ^ 64 ≤ 2 ^ i = omega only (mod-le (1 * 2 ^ i) (2 ^ 64)) in
+    let top = pow-le-pow_right {n = 2} (omega only) {i = i + 1} {j = 64} (omega only (known.loop-i-test.is)) in
+    omega only (small, one, top, pow-suc 2 i, ap (λ n. 2 ^ n) {x = i + 1} {y = suc i} (omega only))
+
+both : {a b c : Type 0} → a → b × c → a × b × c
+both x (y, z) = (x, y, z)
+
+pub montgomery-inverse_of-loop-i-preserved : needs.montgomery-inverse_of-loop-i-preserved-goal
+montgomery-inverse_of-loop-i-preserved known =
+    let i = known.loop-i.i in
+    let odd = known.args.odd in
+    let inverse = known.loop-i.inverse in
+    let p = odd * inverse + 1 in
+    let (_, small, zeros) = known.loop-i.invariant in
+    let q = p / 2 ^ i in
+    let whole : p ≡ q * 2 ^ i = omega only (div-add-mod' p (2 ^ i), zeros) in
+    let double : 2 ^ (i + 1) ≡ 2 ^ i * 2 = ap (λ n. 2 ^ n) {x = i + 1} {y = suc i} (omega only) ∙ pow-suc 2 i in
+    let low : known.wrapping_add.result ≡ q * 2 ^ i % 2 ^ 64 =
+      known.wrapping_add.ensures.value ∙ ap (λ it. (it + 1) % 2 ^ 64) known.wrapping_mul.ensures.value
+      ∙ mod-add-mod (odd * inverse) (2 ^ 64) 1 ∙ ap (λ it. it % 2 ^ 64) whole in
+    let bit : bit_and (known.wrapping_add.result / 2 ^ i) 1 ≡ q % 2 =
+      ap (λ it. bit_and (it / 2 ^ i) 1) low ∙ bit_and-two-pow-sub-one 1 (q * 2 ^ i % 2 ^ 64 / 2 ^ i)
+      ∙ bit_of q i known.loop-i-test.is in
+    let one : 1 * 2 ^ i % 2 ^ 64 ≡ 2 ^ i =
+      ap (λ it. it % 2 ^ 64) {y = 2 ^ i} (omega only) ∙ mod-eq_of_lt (two-pow-lt-two-pow i 64 known.loop-i-test.is) in
+    rw known.i.is (both {a = i + 1 ≤ 64} (omega only (known.loop-i-test.is)) (
+      elim known.if-wrapping_add-eq1.branch [
+        inl way ↦
+          let is : known.if-wrapping_add-eq1.inverse ≡ inverse + 2 ^ i =
+            way.inverse-is ∙ way.inverse.is ∙ ap (λ it. inverse + it) one in
+          let even : q % 2 ≡ 1 = sym bit ∙ way.if-wrapping_add-eq1.is in
+          let z = (q + odd) / 2 in
+          let halves : q + odd ≡ z * 2 =
+            omega only (div-add-mod' (q + odd) 2, add-mod q odd 2, even, known.requires, div-add-mod' q 2,
+                div-add-mod' odd 2) in
+          (omega only (is, small, double),
+            ap (λ it. (odd * it + 1) % 2 ^ (i + 1)) is
+              ∙ ap (λ it. it % 2 ^ (i + 1)) {y = z * 2 ^ (i + 1)}
+                  (omega only (whole, ap (λ it. it * 2 ^ i) halves, ap (λ it. z * it) double))
+              ∙ mul-mod_left z (2 ^ (i + 1)))
+      | inr way ↦
+          let z = q / 2 in
+          let even : q % 2 ≢ 1 = λ one. way.if-wrapping_add-eq1.is (bit ∙ one) in
+          let halves : q ≡ z * 2 = omega only (div-add-mod' q 2, mod-lt q {m = 2} (omega only), even) in
+          (omega only (way.inverse-is, small, double),
+            ap (λ it. (odd * it + 1) % 2 ^ (i + 1)) way.inverse-is
+              ∙ ap (λ it. it % 2 ^ (i + 1)) {y = z * 2 ^ (i + 1)}
+                  (omega only (whole, ap (λ it. it * 2 ^ i) halves, ap (λ it. z * it) double))
+              ∙ mul-mod_left z (2 ^ (i + 1)))
+      ]))
+
+-- ---- The table
+
+last_or {ℓ} : {A : Type ℓ} (xs : List A) (x : A) (i : ℕ) {row : A} → get_elem? (xs ++ [ x ]) i ≡ some row
+    → (get_elem? xs i ≡ some row) ⊎ ((i ≡ length xs) × (row ≡ x))
+last_or [] x zero is = inr (refl, cc only (is))
+last_or [] x (suc i) is = absurd (cc only (is))
+last_or (y ∷ xs) x zero is = inl is
+last_or (y ∷ xs) x (suc i) is =
+    elim (last_or xs x i is) [
+      inl earlier ↦ inl earlier
+    | inr last ↦ inr (omega only (last.0), last.1)
+    ]
+
+two_rows {ℓ} : {A : Type ℓ} (x y : A) (i : ℕ) {row : A} → get_elem? (x ∷ y ∷ []) i ≡ some row
+    → ((i ≡ 0) × (row ≡ x)) ⊎ ((i ≡ 1) × (row ≡ y))
+two_rows x y zero is = inl (refl, cc only (is))
+two_rows x y (suc zero) is = inr (refl, cc only (is))
+two_rows x y (suc (suc i)) is = absurd (cc only (is))
+
+pub montgomery-table-loop-i-init : needs.montgomery-table-loop-i-init-goal
+montgomery-table-loop-i-init known =
+    let m = known.args.modulus.now in
+    let base = value known.args.base.now in
+    let powers = known.vec!from_array-powers.ensures.value in
+    let (one, _) = known.requires.unnamed-2 in
+    (omega only,
+      omega only (pow-le-pow_right {n = 2} (omega only) {i = 1} {j = known.args.size} one),
+      ap length powers,
+      known.vec!from_zero-wide.ensures.len ∙ ap (λ n. 2 * n) known.len-few.ensures.value,
+      λ j row is.
+        elim (two_rows known.vec!raised.result known.vec!clone.result j (ap (λ xs. get_elem? xs j) (sym powers) ∙ is)) [
+          inl first ↦
+            subst (Stands m row) (value-one 1 ∙ sym (pow-zero base) ∙ ap (λ n. base ^ n) (sym first.0))
+              (subst (λ it. Stands m it (value [ 1 ])) (sym first.1) known.vec!raised.ensures.value)
+        | inr second ↦
+            subst (Stands m row) (omega only (ap (λ n. base ^ n) second.0, pow-suc base 0,
+                ap (λ it. it * base) (pow-zero base)))
+              (subst (λ it. Stands m it base) (sym (second.1 ∙ copied known.vec!clone.ensures.value))
+                known.raised-first.ensures.value)
+        ])
+
+pub montgomery-table-loop-i-preserved : needs.montgomery-table-loop-i-preserved-goal
+montgomery-table-loop-i-preserved known =
+    let m = known.args.modulus.now in
+    let base = value known.args.base.now in
+    let i = known.loop-i.i in
+    let powers = known.loop-i.powers in
+    let (least, _, long, wide, rows) = known.loop-i.invariant in
+    let last = rows (i - 1) known.element-value.value
+      (ap (λ xs. get_elem? xs (i - 1)) (sym known.deref.ensures.value) ∙ known.element-value.is) in
+    let pushed = known.push.ensures.value in
+    let upper : known.to_vec.result ≡ drop (length m) known.deref_mut.result.new =
+      copied known.to_vec.ensures.value ∙ known.index.ensures.value
+      ∙ ap (drop known.len-few.result) (known.deref-4.ensures.value ∙ sym known.deref_mut.ensures.after)
+      ∙ ap (λ k. drop k known.deref_mut.result.new) known.len-few.ensures.value in
+    let next : base ^ (i - 1) * base ≡ base ^ i =
+      sym (pow-suc base (i - 1)) ∙ ap (λ n. base ^ n) {y = i} (omega only (least)) in
+    let made : Stands m known.to_vec.result (base ^ i) =
+      subst (Stands m known.to_vec.result) next
+        (subst (λ it. Stands m it (base ^ (i - 1) * base)) (sym upper)
+          (known.product_mod.ensures.unnamed-3 (base ^ (i - 1)) base
+            (subst (λ it. Stands m it (base ^ (i - 1))) (sym known.deref-2.ensures.value) last)
+            (subst (λ it. Stands m it base) (sym known.deref-3.ensures.value) known.raised-first.ensures.value))) in
+    (omega only (known.i.is, least),
+      omega only (known.i.is, known.loop-i-test.is, mod-le (1 * 2 ^ known.args.size) (2 ^ 64)),
+      ap length pushed ∙ length-append powers [ known.to_vec.result ] ∙ omega only (long, known.i.is),
+      ap length (sym known.deref_mut.ensures.after) ∙ known.product_mod.ensures.wide
+        ∙ ap length known.deref_mut.ensures.before ∙ wide,
+      λ j row is.
+        elim (last_or powers known.to_vec.result j (ap (λ xs. get_elem? xs j) (sym pushed) ∙ is)) [
+          inl earlier ↦ rows j row earlier
+        | inr here ↦
+            subst (λ it. Stands m it (base ^ j)) (sym here.1)
+              (subst (λ n. Stands m known.to_vec.result (base ^ n)) (sym (here.0 ∙ long)) made)
+        ])
+
+-- ---- A few bits of the exponent
+
+-- Groups of one or four bits don't go over the end of a digit.
+within_digit : {at k s left size : ℕ} → at ≡ left * size → at ≡ k * 64 + s → s < 64 → (size ≡ 1) ⊎ (size ≡ 4)
+    → s + size ≤ 64
+within_digit at_is cut small (inl one) = omega only (one, small)
+within_digit {left = left} at_is cut small (inr four) = omega only (at_is ∙ ap (λ it. left * it) four, cut, small, four)
+
+pub montgomery-group_at-returns : needs.montgomery-group_at-returns-goal
+montgomery-group_at-returns known =
+    let xs = known.args.exponent.now in
+    let at = known.at.result in
+    let size = known.args.size in
+    let left = known.args.left in
+    let k = at / 64 in
+    let s = at % 64 in
+    let d = known.element-exponent.value in
+    let cut : at ≡ k * 64 + s = sym (div-add-mod' at 64) in
+    let small : s < 64 = mod-lt at (omega only) in
+    let fits = within_digit known.at.is cut small known.requires.size in
+    let most : size < 64 =
+      elim known.requires.size [ inl one ↦ omega only (one) | inr four ↦ omega only (four) ] in
+    let (inside, here) = found xs known.element-exponent.is in
+    let (above, whole) = split_at xs k inside in
+    let mask : 1 * 2 ^ size % 2 ^ 64 - 1 ≡ 2 ^ size - 1 =
+      ap (λ it. it - 1) (ap (λ it. it % 2 ^ 64) {y = 2 ^ size} (omega only)
+          ∙ mod-eq_of_lt (two-pow-lt-two-pow size 64 most)) in
+    let place : (2 ^ size) ^ left ≡ weight k * 2 ^ s =
+      sym (pow_groups 2 size left)
+      ∙ ap (λ n. 2 ^ n) {y = 64 * k + s} (omega only (known.at.is, cut))
+      ∙ pow-add 2 (64 * k) s ∙ ap (λ it. it * 2 ^ s) (sym (weight_in_bits k)) in
+    let upper : value xs / weight k ≡ d + above * 2 ^ 64 =
+      ap (λ it. it / weight k) whole
+      ∙ quotient_of (get_or xs k 0 + above * 2 ^ 64) (value_below xs k) (value_fits xs k known.requires.are_digits)
+      ∙ ap (λ it. it + above * 2 ^ 64) here in
+    let pieces : above * 2 ^ 64 ≡ above * 2 ^ (64 - s - size) * 2 ^ size * 2 ^ s =
+      omega only (ap (λ it. above * it) (
+        ap (λ n. 2 ^ n) {x = 64} {y = 64 - s - size + size + s} (omega only (fits))
+        ∙ pow-add 2 (64 - s - size + size) s ∙ ap (λ it. it * 2 ^ s) (pow-add 2 (64 - s - size) size))) in
+    let shifted : (d + above * 2 ^ 64) / 2 ^ s ≡ d / 2 ^ s + above * 2 ^ (64 - s - size) * 2 ^ size =
+      ap (λ it. (d + it) / 2 ^ s) pieces
+      ∙ add-mul-div_right d (above * 2 ^ (64 - s - size) * 2 ^ size) (one-le-pow s 2 (omega only)) in
+    ap (bit_and (d / 2 ^ s)) mask ∙ bit_and-two-pow-sub-one size (d / 2 ^ s)
+    ∙ sym (
+      ap (λ it. value xs / it % 2 ^ size) place
+      ∙ ap (λ it. it % 2 ^ size) (sym (div-div-eq-div-mul (value xs) (weight k) (2 ^ s)) ∙ ap (λ it. it / 2 ^ s) upper
+        ∙ shifted)
+      ∙ add-mul-mod_self_right (d / 2 ^ s) (above * 2 ^ (64 - s - size)) (2 ^ size))
+
+-- ---- Powers
+
+pub montgomery-power_mod_odd-in_bounds-modulus : needs.montgomery-power_mod_odd-in_bounds-modulus-goal
+montgomery-power_mod_odd-in_bounds-modulus known = some_digits known.args.modulus.now known.requires.is_odd
+  where
+    some_digits : (xs : List ℕ) → value xs % 2 ≡ 1 → 0 < length xs
+    some_digits [] odd = absurd (omega only (odd, ap (λ it. it % 2) value-nil, zero-mod 2))
+    some_digits (_ ∷ _) _ = omega only
+
+pub montgomery-power_mod_odd-inverse_of-inverse-requires :
+    needs.montgomery-power_mod_odd-inverse_of-inverse-requires-goal
+montgomery-power_mod_odd-inverse_of-inverse-requires known =
+    let xs = known.args.modulus.now in
+    let (inside, here) = found xs known.element-modulus.is in
+    let (above, whole) = split_at xs 0 inside in
+    omega only (known.requires.is_odd, here, whole, value_below-zero xs,
+      ap (λ it. (get_or xs 0 0 + above * 2 ^ 64) * it) weight-zero)
+
+-- The number has no more bits than its digits.
+width_bound : {width n : ℕ} (many : ℕ) → IsWidth width n → n < weight many → width ≤ 64 * many
+width_bound {width} {n} many (_, least) small =
+    let cases : (width ≤ 64 * many) ⊎ (64 * many < width) = omega only in
+    elim cases [
+      inl fits ↦ fits
+    | inr more ↦
+        absurd (omega only (small, least (omega only (more)), weight_in_bits many,
+          two-pow-le-two-pow (64 * many) (width - 1) (omega only (more))))
+    ]
+
+-- As many groups of bits as it takes.
+groups : {width size left : ℕ} → (size ≡ 1) ⊎ (size ≡ 4) → left ≡ (width + (size - 1)) / size
+    → (width ≤ size * left) × (left * size < width + size) × (0 < size) × (size ≤ 4)
+groups {width} {size} {left} size_is is =
+    let more : (0 < size) × (size ≤ 4) =
+      elim size_is [ inl one ↦ omega only (one) | inr four ↦ omega only (four) ] in
+    let cut = div-add-mod' (width + (size - 1)) size in
+    let rest = mod-lt (width + (size - 1)) {m = size} more.0 in
+    let turned : left * size ≡ (width + (size - 1)) / size * size = ap (λ it. it * size) is in
+    (omega only (cut, rest, turned, more), omega only (cut, turned, more), more.0, more.1)
+
+pub montgomery-power_mod_odd-overflow_add-left : needs.montgomery-power_mod_odd-overflow_add-left-goal
+montgomery-power_mod_odd-overflow_add-left known =
+    let e = known.args.exponent.now in
+    let bound =
+        width_bound (length e) known.width.ensures.value (value_fits e (length e) known.requires.are_digits.1) in
+    let count = known.count.ensures in
+    elim known.if-count-lt2.branch [
+      inl way ↦ omega only (way.size-is, bound, count.value, count.fits)
+    | inr way ↦ omega only (way.size-is, bound, count.value, count.fits)
+    ]
+
+pub montgomery-power_mod_odd-loop-left-init : needs.montgomery-power_mod_odd-loop-left-init-goal
+montgomery-power_mod_odd-loop-left-init known =
+    let e = known.args.exponent.now in
+    let m = known.args.modulus.now in
+    let base = value known.args.base.now in
+    let size = known.if-count-lt2.size in
+    let left = known.left.result in
+    let bound =
+        width_bound (length e) known.width.ensures.value (value_fits e (length e) known.requires.are_digits.1) in
+    let size_is : (size ≡ 1) ⊎ (size ≡ 4) =
+      elim known.if-count-lt2.branch [ inl way ↦ inl way.size-is | inr way ↦ inr way.size-is ] in
+    let (enough, not_more, _, _) = groups size_is known.left.is in
+    let small : value e < (2 ^ size) ^ left =
+      omega only (known.width.ensures.value.0, two-pow-le-two-pow known.width.result (size * left) enough,
+        pow_groups 2 size left) in
+    let none : value e / (2 ^ size) ^ left ≡ 0 = div-eq_of_lt small in
+    (omega only (not_more, bound),
+      known.vec!from_zero-wide.ensures.len ∙ ap (λ n. 2 * n) known.count-few.ensures.value,
+      subst (Stands m known.raised-power.result)
+        (value-one 1 ∙ sym (pow-zero base) ∙ ap (λ n. base ^ n) (sym none))
+        known.raised-power.ensures.value)
+
+-- What the next group of the exponent adds.
+pub next_power : (base e s left : ℕ) → 0 < s → 0 < left
+    → (base ^ (e / s ^ left)) ^ s * base ^ (e / s ^ (left - 1) % s) ≡ base ^ (e / s ^ (left - 1))
+next_power base e s left more some_left =
+    let q = e / s ^ (left - 1) in
+    let up : e / s ^ left ≡ q / s =
+      ap (λ it. e / it) (ap (λ n. s ^ n) {x = left} {y = suc (left - 1)} (omega only (some_left))
+          ∙ pow-suc s (left - 1))
+      ∙ sym (div-div-eq-div-mul e (s ^ (left - 1)) s) in
+    ap (λ it. (base ^ it) ^ s * base ^ (q % s)) up
+    ∙ ap (λ it. it * base ^ (q % s)) (sym (pow_groups base (q / s) s))
+    ∙ sym (pow-add base (q / s * s) (q % s))
+    ∙ ap (λ n. base ^ n) (div-add-mod' q s)
+
+pub montgomery-power_mod_odd-loop-left-preserved : needs.montgomery-power_mod_odd-loop-left-preserved-goal
+montgomery-power_mod_odd-loop-left-preserved known =
+    let e = value known.args.exponent.now in
+    let m = known.args.modulus.now in
+    let base = value known.args.base.now in
+    let size = known.if-count-lt2.size in
+    let left = known.loop-left.left in
+    let s = 2 ^ size in
+    let (bound, long, stands) = known.loop-left.invariant in
+    let x = (base ^ (e / s ^ left)) ^ s in
+    let more : 0 < s = one-le-pow size 2 (omega only) in
+    let next = next_power base e s left more known.loop-left-test.is in
+    let back : left - 1 ≡ known.left-2.result = sym known.left-2.is in
+    let group : known.group_at-group.result ≡ e / s ^ (left - 1) % s =
+      known.group_at-group.ensures.value ∙ ap (λ n. e / s ^ n % s) (sym back) in
+    let squares : Stands m known.borrow-deref_mut.new x =
+      subst (λ it. Stands m it x) known.deref_mut.ensures.after
+        (known.square_times.ensures.unnamed-3 (base ^ (e / s ^ left))
+          (subst (λ it. Stands m it (base ^ (e / s ^ left))) (sym known.deref_mut.ensures.before) stands)) in
+    let kept : length known.borrow-deref_mut-2.new ≡ 2 * length m =
+      ap length (sym known.deref_mut-2.ensures.after) ∙ known.square_times.ensures.wide
+      ∙ ap length known.deref_mut-2.ensures.before ∙ long in
+    let goes_on : (power : List ℕ) → Stands m power (base ^ (e / s ^ (left - 1)))
+        → Stands m power (base ^ (e / s ^ known.left-2.result)) =
+      λ power. subst (λ n. Stands m power (base ^ (e / s ^ n))) back in
+    let less : known.left-2.result ≤ left = omega only (known.left-2.is) in
+    (omega only (bound, mul-le-mul_right size less),
+      elim known.if-group-gt0.branch [
+        inl way ↦
+          ap length way.wide-is ∙ ap length (sym way.deref_mut-then-group-gt0-2.ensures.after)
+          ∙ way.multiply_by.ensures.wide ∙ ap length way.deref_mut-then-group-gt0-2.ensures.before ∙ kept
+      | inr way ↦ ap length way.wide-is ∙ kept
+      ],
+      elim known.if-group-gt0.branch [
+        inl way ↦
+          let row = known.table-powers.ensures.unnamed-2 known.group_at-group.result way.element-value.value
+            (ap (λ xs. get_elem? xs known.group_at-group.result) (sym way.deref.ensures.value)
+              ∙ way.element-value.is) in
+          let made = way.multiply_by.ensures.unnamed-3 x (base ^ known.group_at-group.result)
+            (subst (λ it. Stands m it x) (sym way.deref_mut-then-group-gt0.ensures.before) squares)
+            (subst (λ it. Stands m it (base ^ known.group_at-group.result))
+                (sym way.deref-then-group-gt0.ensures.value) row) in
+          goes_on known.if-group-gt0.power
+            (subst (Stands m known.if-group-gt0.power) (ap (λ n. x * base ^ n) group ∙ next)
+              (subst (λ it. Stands m it (x * base ^ known.group_at-group.result))
+                (way.deref_mut-then-group-gt0.ensures.after ∙ sym way.power-is) made))
+      | inr way ↦
+          let none : base ^ (e / s ^ (left - 1) % s) ≡ 1 =
+            ap (λ n. base ^ n) (sym group ∙ omega only (way.if-group-gt0.is)) ∙ pow-zero base in
+          goes_on known.if-group-gt0.power
+            (subst (Stands m known.if-group-gt0.power) (omega only (ap (λ it. x * it) none) ∙ next)
+              (subst (λ it. Stands m it x) (sym way.power-is) squares))
+      ])
+
+-- ---- Out of the form with every digit kept, and powers for a secret exponent
+
+pub montgomery-lowered_whole-reduce-requires-clause-wide : needs.montgomery-lowered_whole-reduce-requires-clause-wide-goal
+montgomery-lowered_whole-reduce-requires-clause-wide known =
+    let few = known.len-few.ensures.value in
+    let (fit, long, _) = known.requires.unnamed-1 in
+    let (new_fit, new_long, _) =
+      resized {n = 2 * known.len-few.result} fit (omega only (few, long)) known.resize.ensures.value in
+    subst (λ it. AreDigits it × (length it ≡ 2 * length known.args.modulus.now)) (sym known.deref_mut.ensures.before)
+      (new_fit, omega only (new_long, few))
+
+pub montgomery-lowered_whole-reduce-requires-clause-small :
+    needs.montgomery-lowered_whole-reduce-requires-clause-small-goal
+montgomery-lowered_whole-reduce-requires-clause-small known =
+    let few = known.len-few.ensures.value in
+    let (fit, long, below) = known.requires.unnamed-1 in
+    let (_, _, same) = resized {n = 2 * known.len-few.result} fit (omega only (few, long)) known.resize.ensures.value in
+    let m = value known.args.modulus.now in
+    let v_is : value known.deref_mut.result.old ≡ value known.args.kept = ap value known.deref_mut.ensures.before ∙ same in
+    omega only (v_is, below, mul-le-mul_left m (weight_pos (length known.args.modulus.now)))
+
+pub montgomery-lowered_whole-returns-clause-keeps : needs.montgomery-lowered_whole-returns-clause-keeps-goal
+montgomery-lowered_whole-returns-clause-keeps known =
+    let n = length known.args.modulus.now in
+    let few = known.len-few.ensures.value in
+    let (fit, long, _) = known.requires.unnamed-1 in
+    let (_, new_long, _) =
+      resized {n = 2 * known.len-few.result} fit (omega only (few, long)) known.resize.ensures.value in
+    let old_long : length known.deref_mut.result.old ≡ 2 * n =
+      ap length known.deref_mut.ensures.before ∙ omega only (new_long, few) in
+    let upper : known.to_vec.result ≡ drop n known.deref_mut.result.new =
+      copied known.to_vec.ensures.value ∙ known.index.ensures.value
+        ∙ ap (drop known.len-few.result) (known.deref.ensures.value ∙ sym known.deref_mut.ensures.after)
+        ∙ ap (λ k. drop k known.deref_mut.result.new) few in
+    let (keeps_fit, keeps_long) = known.reduce.ensures.keeps in
+    (subst AreDigits (sym upper) (digits_drop n keeps_fit),
+      ap length upper ∙ omega only (length-drop n known.deref_mut.result.new, keeps_long, old_long))
+
+pub montgomery-lowered_whole-returns-clause-unnamed-2 : needs.montgomery-lowered_whole-returns-clause-unnamed-2-goal
+montgomery-lowered_whole-returns-clause-unnamed-2 known x (_, _, is) =
+    let n = length known.args.modulus.now in
+    let m = value known.args.modulus.now in
+    let w = weight n in
+    let few = known.len-few.ensures.value in
+    let (fit, long, _) = known.requires.unnamed-1 in
+    let (_, _, same) = resized {n = 2 * known.len-few.result} fit (omega only (few, long)) known.resize.ensures.value in
+    let v_is : value known.deref_mut.result.old ≡ value known.args.kept = ap value known.deref_mut.ensures.before ∙ same in
+    let (_, _, _, odd, _) = known.requires.modulus in
+    let t = value (drop n known.deref_mut.result.new) in
+    let upper : known.to_vec.result ≡ drop n known.deref_mut.result.new =
+      copied known.to_vec.ensures.value ∙ known.index.ensures.value
+        ∙ ap (drop known.len-few.result) (known.deref.ensures.value ∙ sym known.deref_mut.ensures.after)
+        ∙ ap (λ k. drop k known.deref_mut.result.new) few in
+    let turned : t * 2 ^ (64 * n) % m ≡ x * 2 ^ (64 * n) % m =
+      ap (λ it. t * it % m) (sym (weight_in_bits n)) ∙ known.reduce.ensures.unnamed-3
+      ∙ ap (λ it. it % m) (v_is ∙ is) ∙ mod-mod (x * w) m ∙ ap (λ it. x * it % m) (weight_in_bits n) in
+    ap value upper ∙ sym (mod-eq_of_lt known.reduce.ensures.less) ∙ cancel (64 * n) t x odd turned
+
+-- An odd number has a digit.
+some_modulus_digits : (xs : List ℕ) → value xs % 2 ≡ 1 → 0 < length xs
+some_modulus_digits [] odd = absurd (omega only (odd, ap (λ it. it % 2) value-nil, zero-mod 2))
+some_modulus_digits (_ ∷ _) _ = omega only
+
+pub constant-power_mod_secret-in_bounds-modulus : needs.constant-power_mod_secret-in_bounds-modulus-goal
+constant-power_mod_secret-in_bounds-modulus known = some_modulus_digits known.args.modulus.now known.requires.is_odd
+
+pub constant-power_mod_secret-inverse_of-inverse-requires :
+    needs.constant-power_mod_secret-inverse_of-inverse-requires-goal
+constant-power_mod_secret-inverse_of-inverse-requires known =
+    let xs = known.args.modulus.now in
+    let (inside, here) = found xs known.element-modulus.is in
+    let (above, whole) = split_at xs 0 inside in
+    omega only (known.requires.is_odd, here, whole, value_below-zero xs,
+      ap (λ it. (get_or xs 0 0 + above * 2 ^ 64) * it) weight-zero)
+
+pub constant-power_mod_secret-power-requires-clause-one : needs.constant-power_mod_secret-power-requires-clause-one-goal
+constant-power_mod_secret-power-requires-clause-one known =
+    let ms = known.args.modulus.now in
+    let m = value ms in
+    let (fit, long, is) =
+      subst (λ it. Stands ms it (value [ 1 ])) (sym known.deref-2.ensures.value) known.raised-one.ensures.value in
+    let positive : 0 < m = omega only (known.requires.is_odd) in
+    let stands_is : value known.deref-2.result.now ≡ 1 * weight (length ms) % m =
+      is ∙ ap (λ k. k * weight (length ms) % m) (value-one 1) in
+    ((fit, long, subst (λ it. it < m) (sym stands_is) (mod-lt (1 * weight (length ms)) positive)), (fit, long, stands_is))
+
+pub constant-power_mod_secret-power-requires-clause-room : needs.constant-power_mod_secret-power-requires-clause-room-goal
+constant-power_mod_secret-power-requires-clause-room known =
+    let few = known.count-few.ensures.value in
+    (ap length known.deref_mut.ensures.before ∙ known.vec!from_zero-kept.ensures.len ∙ few,
+      ap length known.deref_mut-3.ensures.before ∙ known.vec!from_zero-chosen.ensures.len ∙ few,
+      ap length known.deref_mut-2.ensures.before ∙ known.vec!from_zero-table.ensures.len ∙ ap (λ k. 16 * k) few,
+      ap length known.deref_mut-4.ensures.before ∙ known.vec!from_zero-wide.ensures.len ∙ ap (λ k. 2 * k) few,
+      subst AreDigits (sym (known.deref_mut-2.ensures.before ∙ known.vec!from_zero-table.ensures.elements))
+        (digits_replicate (16 * known.count-few.result) (omega only)))

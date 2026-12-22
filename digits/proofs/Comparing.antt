@@ -1,0 +1,113 @@
+-- Copyright 2026 The num-bigint-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Which of two numbers is greater, and zeros at the top.
+from RattleGenerated.Prelude use ThisTarget
+mod Comparing {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+use Rattle.digits.crate.needs {𝓁} as needs
+from Rattle.digits.specs use AreDigits, Writes, value
+from Rattle.digits.specs.Lemmas.Values use digits_take, found, value-take, value_below_zeros, value_less, value_same
+from native.List use get_or, get_or-eq_default, get_or-take, length, length-take_of_le, take
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+pub comparing-digit-returns : needs.comparing-digit-returns-goal
+comparing-digit-returns known =
+    let digits = known.args.digits.now in
+    elim known.if-i-len.branch [
+      inl way ↦ way.value-is ∙ sym (found digits way.element-digits.is).1
+    | inr way ↦
+        way.value-is
+        ∙ sym (get_or-eq_default digits 0 {n = known.args.i} (omega only (way.if-i-len.is, known.len.ensures.value)))
+    ]
+
+pub comparing-compare-loop-i-init : needs.comparing-compare-loop-i-init-goal
+comparing-compare-loop-i-init known j past =
+    let a = known.args.a.now in
+    let b = known.args.b.now in
+    let both : (length a ≤ j) × (length b ≤ j) = elim known.if-len-len.branch [
+          inl way ↦ omega only (past, way.if-len-len.is, way.len-i.ensures.value, way.i-is,
+            known.len.ensures.value, known.len-2.ensures.value)
+        | inr way ↦ omega only (past, way.if-len-len.is, way.len-i-else-len-len.ensures.value, way.i-is,
+            known.len.ensures.value, known.len-2.ensures.value)
+        ] in
+    get_or-eq_default a 0 both.0 ∙ sym (get_or-eq_default b 0 both.1)
+
+pub comparing-compare-returns-then-x-y : needs.comparing-compare-returns-then-x-y-goal
+comparing-compare-returns-then-x-y known =
+    let a = known.args.a.now in
+    let b = known.args.b.now in
+    let i = known.i.result in
+    let x = known.digit.ensures.value in
+    let y = known.digit-2.ensures.value in
+    let same : (j : ℕ) → i + 1 ≤ j → get_or a j 0 ≡ get_or b j 0 =
+      λ j past. known.loop-i.invariant j (omega only (past, known.i.is, known.loop-i-test.is)) in
+    elim known.if-x-y-then-x-y.branch [
+      inl way ↦
+        let less = value_less a b i known.requires.0 same (omega only (way.if-x-y-then-x-y.is, x, y)) in
+        way.value-is ∙ grind only (less)
+    | inr way ↦
+        let less = value_less b a i known.requires.1 (λ j past. sym (same j past))
+          (omega only (way.if-x-y-then-x-y.is, known.if-x-y.is, x, y)) in
+        way.value-is ∙ grind only (less)
+    ]
+
+pub comparing-compare-returns : needs.comparing-compare-returns-goal
+comparing-compare-returns known =
+    let same = value_same known.args.a.now known.args.b.now
+      λ j. known.loop-i.invariant j (omega only (known.loop-i-test.is)) in
+    grind only (same)
+
+pub comparing-needed-loop-count-init : needs.comparing-needed-loop-count-init-goal
+comparing-needed-loop-count-init known =
+    (omega only (known.len-count.ensures.value),
+      λ i past. get_or-eq_default known.args.digits.now 0 (omega only (past, known.len-count.ensures.value)))
+
+pub comparing-needed-loop-count-preserved : needs.comparing-needed-loop-count-preserved-goal
+comparing-needed-loop-count-preserved known =
+    let digits = known.args.digits.now in
+    let (_, is) = found digits known.element-digits.is in
+    let next = known.count.is in
+    (omega only (next, known.loop-count.invariant.0),
+      λ i past.
+        let cases : (known.loop-count.count ≤ i) ⊎ (i ≡ known.loop-count.count - 1) = omega only (next, past) in
+        elim cases [
+          inl above ↦ known.loop-count.invariant.1 i above
+        | inr here ↦ ap (λ k. get_or digits k 0) here ∙ is ∙ known.if-digits-eq0.is
+        ])
+
+pub comparing-needed-returns-clause-top : needs.comparing-needed-returns-clause-top-goal
+comparing-needed-returns-clause-top known some =
+    elim known.not-then-count-gt0.branch [
+      inl way ↦ absurd (omega only (some, way.if-count-gt0.is))
+    | inr way ↦
+        let (_, is) = found known.args.digits.now way.element-digits.is in
+        let isnt = way.if-digits-eq0.is in
+        omega (is, isnt)
+    ]
+
+-- Only zeros go.
+pub trimmed : {whole old new : List ℕ} {count : ℕ}
+    → AreDigits whole
+    → old ≡ whole
+    → count ≤ length old
+    → ((i : ℕ) → count ≤ i → get_or old i 0 ≡ 0)
+    → (0 < count → 0 < get_or old (count - 1) 0)
+    → new ≡ take count whole
+    → Writes new (value whole)
+trimmed {whole} {old} {new} {count} fit same inside zeros top is =
+    subst (λ it. Writes it (value whole)) (ap (take count) same ∙ sym is)
+      (digits_take count (subst AreDigits (sym same) fit),
+        (λ some.
+          let long = length-take_of_le count old inside in
+          rw (long, get_or-take count old (count - 1) 0 (omega only (some, long)))
+            (top (omega only (some, long)))),
+        value-take old count inside ∙ sym (value_below_zeros old count (length old) zeros inside) ∙ ap value same)
+
+pub comparing-trim-returns : needs.comparing-trim-returns-goal
+comparing-trim-returns known =
+    let kept = known.needed-count.ensures in
+    trimmed known.requires known.deref.ensures.value kept.within kept.zeros kept.top known.truncate.ensures.keeps

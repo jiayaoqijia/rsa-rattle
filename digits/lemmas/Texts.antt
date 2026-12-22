@@ -1,0 +1,106 @@
+-- Copyright 2026 The num-bigint-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Text and the digits that it stands for.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.core.specs.Numbers.Radix as radix
+from Rattle.core.specs.Numbers.Writing use digits_within, symbol
+from Rattle.core.specs.Text.Char use digit_value
+from Rattle.digits.specs use AllBelow, IsTrimmed, highest_first, lowest_first, text, underscore, without_underscores
+from Rattle.digits.specs.Lemmas.Values use quotient_of, rest_of
+from native.Bool use eqb, ltb
+from native.List use get_or, length, length-map
+from native.Nat use mul-le-mul_left, pow-suc, mul-le-mul_right, pow-zero
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append_assoc, map, ◌++◌, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+ltb_true : (a b : ℕ) → a < b → ltb a b ≡ true
+ltb_true a b less = grind only (less)
+
+ltb_false : (a b : ℕ) → b ≤ a → ltb a b ≡ false
+ltb_false a b not_less = grind only (not_less)
+
+-- One place more, as `value_after` counts.
+pow-suc' : (base n : ℕ) → base ^ suc n ≡ base * base ^ n
+pow-suc' base n = pow-suc base n ∙ omega only
+
+-- ---- Written
+
+-- The symbols of the digits, where the lowest digit comes first but its symbol last.
+abbrev pub shown : (is_upper : Bool) → List ℕ → List ℕ
+shown _ [] = []
+shown is_upper (digit ∷ rest) = shown is_upper rest ++ [ symbol is_upper digit ]
+
+some_value : (base : ℕ) → 0 < base → (xs : List ℕ) → 0 < length xs → IsTrimmed xs → 0 < lowest_first base xs
+some_value base more [] no_digit _ = absurd (omega only (no_digit))
+some_value base more (x ∷ []) _ trimmed = omega only (trimmed (omega only))
+some_value base more (x ∷ y ∷ xs) _ trimmed =
+    let later = some_value base more (y ∷ xs) (omega only)
+      (λ _. subst (λ n. 0 < get_or (x ∷ y ∷ xs) n 0) {x = length (x ∷ y ∷ xs) - 1} {y = suc (length (y ∷ xs) - 1)}
+          (omega only)
+        (trimmed (omega only))) in
+    omega only (later, mul-le-mul_left base later, more)
+
+mod _ (is_upper : Bool) (base : ℕ) (two : 2 ≤ base) where
+  -- The lowest digit and what is above it.
+  parts : (x : ℕ) (xs : List ℕ) → x < base
+      → (lowest_first base (x ∷ xs) % base ≡ x) × (lowest_first base (x ∷ xs) / base ≡ lowest_first base xs)
+  parts x xs small =
+      let turned : lowest_first base (x ∷ xs) ≡ x + lowest_first base xs * base = omega only in
+      (ap (λ n. n % base) turned ∙ rest_of (lowest_first base xs) x small,
+        ap (λ n. n / base) turned ∙ quotient_of (lowest_first base xs) x small)
+
+  pub shown_is : (fuel : ℕ) (xs : List ℕ) → 0 < length xs
+      → AllBelow base xs → IsTrimmed xs → lowest_first base xs ≤ fuel
+      → digits_within is_upper base fuel (lowest_first base xs) ≡ shown is_upper xs
+  shown_is _ [] no_digit _ _ _ = absurd (omega only (no_digit))
+  shown_is zero (x ∷ []) _ _ _ _ = ap (λ n. [ symbol is_upper n ]) {y = x} (omega only)
+  shown_is zero (x ∷ y ∷ xs) _ _ trimmed small =
+      absurd (omega only (small, some_value base (omega only (two)) (x ∷ y ∷ xs) (omega only) trimmed))
+  shown_is (suc fuel) (x ∷ []) _ below _ _ =
+      let fits : x < base = below 0 (omega only) in
+      let single : lowest_first base [ x ] ≡ x = omega only in
+      rw (ltb_true (lowest_first base [ x ]) base (omega only (fits, single)), (parts x [] fits).0) refl
+  shown_is (suc fuel) (x ∷ y ∷ xs) _ below trimmed small =
+      let fits : x < base = below 0 (omega only) in
+      let rest = y ∷ xs in
+      let rest_trimmed : IsTrimmed rest =
+        λ _. subst (λ n. 0 < get_or (x ∷ rest) n 0) {x = length (x ∷ rest) - 1} {y = suc (length rest - 1)} (omega only)
+          (trimmed (omega only)) in
+      let more = some_value base (omega only (two)) rest (omega only) rest_trimmed in
+      let large : base ≤ lowest_first base (x ∷ rest) = omega only (mul-le-mul_left base more) in
+      let half : lowest_first base rest * 2 ≤ base * lowest_first base rest =
+        omega only (mul-le-mul_right (lowest_first base rest) two) in
+      rw (ltb_false (lowest_first base (x ∷ rest)) base large, (parts x rest fits).0, (parts x rest fits).1)
+        (ap (λ it. it ++ [ symbol is_upper x ])
+          (shown_is fuel rest (omega only) (λ i inside. below (suc i) (omega only (inside))) rest_trimmed
+            (omega only (small, half, more))))
+
+-- ---- Read
+
+pub without-append : (xs ys : List ℕ)
+    → without_underscores (xs ++ ys) ≡ without_underscores xs ++ without_underscores ys
+without-append [] ys = refl
+without-append (x ∷ xs) ys =
+    ap (λ it. cond (eqb x underscore) [] [ x ] ++ it) (without-append xs ys)
+    ∙ sym (append_assoc (cond (eqb x underscore) [] [ x ]) (without_underscores xs) (without_underscores ys))
+
+pub value_after_is : (base earlier : ℕ) (text : List ℕ)
+    → radix.value_after base earlier text ≡ earlier * base ^ length text + highest_first base (map digit_value text)
+value_after_is base earlier [] = omega only (ap (λ it. earlier * it) (pow-zero base))
+value_after_is base earlier (x ∷ text) =
+    value_after_is base (earlier * base + digit_value x) text
+    ∙ omega only (ap (λ it. earlier * it) (pow-suc' base (length text)),
+        ap (λ n. digit_value x * base ^ n) (length-map text digit_value))
+
+pub are_digits : (base : ℕ) (text : List ℕ) → radix.AreDigits base text → AllBelow base (map digit_value text)
+are_digits base [] _ i no_room = absurd (omega only (no_room))
+are_digits base (x ∷ text) (first, _) zero _ = first
+are_digits base (x ∷ text) (_, rest) (suc i) inside = are_digits base text rest i (omega only (inside))
+
+pub are_digits_back : (base : ℕ) (text : List ℕ) → AllBelow base (map digit_value text) → radix.AreDigits base text
+are_digits_back base [] _ = tt
+are_digits_back base (x ∷ text) below =
+    (below 0 (omega only), are_digits_back base text λ i inside. below (suc i) (omega only (inside)))

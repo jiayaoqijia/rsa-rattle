@@ -1,0 +1,352 @@
+-- Copyright 2026 The num-bigint-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The value of digits that are put together, cut or changed.
+
+from Prim.Native.Nat use max, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.digits.specs use AreDigits, AreZeros, IsTrimmed, Keeps, Writes, value, value_below, weight
+from native.Decide use dec_lt, le_ind
+from native.List use
+    drop, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, get_or-append, get_or-append_right, get_or-drop,
+    get_or-eq_default, get_or-replicate, get_or-set-ne, get_or-set_same, get_or-take, length, length-append,
+    length-drop, length-replicate, length-set, length-take, length-take_of_le, replicate, set, take, take-append-drop,
+    take-take
+from native.Nat use
+    add-mul-div_right, add-mul-mod_self_right, div-eq_of_lt, mod-eq_of_lt, min-eq_left, mul-le-mul_right, ne_of_gt,
+    one-le-pow, pow-add, pow-le-pow_right
+from native.Numerals use add-one
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Weights
+
+pub weight-zero : weight 0 ≡ 1
+unfolding weight
+weight-zero = refl
+
+pub weight_def : (i : ℕ) → weight i ≡ (2 ^ 64) ^ i
+unfolding weight
+weight_def i = refl
+
+pub weight-add : (i j : ℕ) → weight (i + j) ≡ weight i * weight j
+unfolding weight
+weight-add i j = pow-add (2 ^ 64) i j
+
+pub weight-one : weight 1 ≡ 2 ^ 64
+unfolding weight
+weight-one = refl
+
+pub weight-suc : (i : ℕ) → weight (i + 1) ≡ weight i * 2 ^ 64
+weight-suc i = weight-add i 1 ∙ ap (λ w. weight i * w) weight-one
+
+pub weight_pos : (i : ℕ) → 0 < weight i
+unfolding weight
+weight_pos i = one-le-pow i (2 ^ 64) (omega only)
+
+pub weight_mono : {i j : ℕ} → i ≤ j → weight i ≤ weight j
+unfolding weight
+weight_mono {i} {j} below = pow-le-pow_right {n = 2 ^ 64} (omega only) {i = i} {j = j} below
+
+pub weight_in_bits : (i : ℕ) → weight i ≡ 2 ^ (64 * i)
+unfolding weight
+weight_in_bits zero = refl
+weight_in_bits (suc i) =
+    let bits : 64 * suc i ≡ 64 * i + 64 = omega only in
+    rw (bits, pow-add 2 (64 * i) 64, ← weight_in_bits i) (omega only)
+
+-- ---- Values
+
+pub value_below-zero : (xs : List ℕ) → value_below xs 0 ≡ 0
+unfolding value_below
+value_below-zero _ = refl
+
+pub value_below-suc : (xs : List ℕ) (n : ℕ)
+    → value_below xs (n + 1) ≡ value_below xs n + get_or xs n 0 * weight n
+unfolding value_below
+value_below-suc _ n = rw (add-one n)
+
+pub value_below_same : (xs ys : List ℕ) (n : ℕ)
+    → ((i : ℕ) → i < n → get_or xs i 0 ≡ get_or ys i 0)
+    → value_below xs n ≡ value_below ys n
+unfolding value_below
+value_below_same _ _ zero _ = refl
+value_below_same xs ys (suc n) agree =
+    rw (agree n (omega only), value_below_same xs ys n λ i inside. agree i (omega only inside))
+
+-- Digits that are 0 add nothing.
+pub value_below_zeros : (xs : List ℕ) (n m : ℕ)
+    → ((i : ℕ) → n ≤ i → get_or xs i 0 ≡ 0)
+    → n ≤ m
+    → value_below xs m ≡ value_below xs n
+unfolding value_below
+value_below_zeros xs n m empty =
+    le_ind (λ i. value_below xs i ≡ value_below xs n) refl
+      (λ i past so_far. rw (empty i past) (omega only so_far)) m
+
+pub value_past : (xs : List ℕ) (n : ℕ) → length xs ≤ n → value_below xs n ≡ value xs
+value_past xs n = value_below_zeros xs (length xs) n λ i past. get_or-eq_default xs 0 past
+
+pub value_fits : (xs : List ℕ) (n : ℕ) → AreDigits xs → value_below xs n < weight n
+value_fits xs zero _ = omega only (value_below-zero xs, weight-zero)
+value_fits xs (suc n) fit =
+    rw (← add-one n)
+      (omega only (value_fits xs n fit, mul-le-mul_right (weight n) (fit n), value_below-suc xs n, weight-suc n))
+
+pub all_zeros : (xs : List ℕ) (n : ℕ) → AreZeros xs → value_below xs n ≡ 0
+all_zeros xs n zeros = value_below_zeros xs 0 n (λ i _. zeros i) (omega only) ∙ value_below-zero xs
+
+pub value-nil : value [] ≡ 0
+value-nil = value_below-zero []
+
+-- ---- One digit is read or changed
+
+-- What a slice says of its items says it of every digit.
+pub digits_of : {xs : List ℕ} → ((i x : ℕ) → get_elem? xs i ≡ some x → x < 2 ^ 64) → AreDigits xs
+digits_of {xs} items i = elim (dec_lt i (length xs)) [
+      yes inside ↦ items i (get_or xs i 0) (get_elem?-eq-get_or xs 0 inside)
+    | no outside ↦ rw (get_or-eq_default xs 0 {n = i} (omega)) omega
+    ]
+
+pub digits_set : {xs : List ℕ} {i x : ℕ} → AreDigits xs → x < 2 ^ 64 → AreDigits (set xs i x)
+digits_set {xs} {i} {x} fit small j = grind only (fit j, small, get_or-set-ne, get_or-set_same, length-set,
+    get_or-eq_default)
+
+mod _ (xs : List ℕ) (i x : ℕ) (inside : i < length xs) where
+  pub set_below : (n : ℕ) → n ≤ i → value_below (set xs i x) n ≡ value_below xs n
+  set_below n below =
+      value_below_same (set xs i x) xs n λ k lower. get_or-set-ne xs i k x 0 (ne_of_gt (omega only (lower, below)))
+
+  pub set_above : (n : ℕ) → i < n
+      → value_below (set xs i x) n + get_or xs i 0 * weight i ≡ value_below xs n + x * weight i
+  set_above n above =
+      le_ind {n = i + 1}
+        (λ n. value_below (set xs i x) n + get_or xs i 0 * weight i ≡ value_below xs n + x * weight i)
+        (omega only (value_below-suc (set xs i x) i, set_below i (omega only), value_below-suc xs i,
+          ap (λ it. it * weight i) (get_or-set_same xs i x 0 inside)))
+        (λ n past h.
+          unfold value_below in
+          rw (get_or-set-ne xs i n x 0 λ e. omega only (e, past)) (omega only h))
+        n (omega only above)
+
+  pub value-set : value (set xs i x) + get_or xs i 0 * weight i ≡ value xs + x * weight i
+  value-set = rw length-set (set_above (length xs) inside)
+
+-- ---- Digits are put together or cut
+
+pub value_above-append : (xs ys : List ℕ) (n : ℕ)
+    → value_below (xs ++ ys) (length xs + n) ≡ value xs + value_below ys n * weight (length xs)
+value_above-append xs ys zero =
+    let low = value_below_same (xs ++ ys) xs (length xs) λ i inside. get_or-append xs ys 0 i inside in
+    omega only (low, value_below-zero ys, ap (λ it. it * weight (length xs)) (value_below-zero ys),
+      ap (value_below (xs ++ ys)) {x = length xs + 0} {y = length xs} (omega only))
+value_above-append xs ys (suc n) =
+    let here : length xs + suc n ≡ length xs + n + 1 = omega only in
+    let next : suc n ≡ n + 1 = omega only in
+    rw (here, next)
+      (omega only (value_below-suc (xs ++ ys) (length xs + n), value_above-append xs ys n, value_below-suc ys n,
+        ap (λ it. it * weight (length xs)) (value_below-suc ys n),
+        ap (λ it. it * weight (length xs + n)) (there n),
+        ap (λ it. get_or ys n 0 * it) (weight-add (length xs) n)))
+  where
+    there : (n : ℕ) → get_or (xs ++ ys) (length xs + n) 0 ≡ get_or ys n 0
+    there n =
+        let at : length xs + n - length xs ≡ n = omega only in
+        get_or-append_right xs ys 0 (length xs + n) (omega only) ∙ ap (λ k. get_or ys k 0) at
+
+pub value-append : (xs ys : List ℕ) → value (xs ++ ys) ≡ value xs + value ys * weight (length xs)
+value-append xs ys = ap (value_below (xs ++ ys)) (length-append xs ys) ∙ value_above-append xs ys (length ys)
+
+pub value-one : (x : ℕ) → value [ x ] ≡ x
+value-one x =
+    omega only (value_below-suc [ x ] 0, value_below-zero [ x ], ap (λ it. x * it) weight-zero)
+
+pub digits_append : {xs ys : List ℕ} → AreDigits xs → AreDigits ys → AreDigits (xs ++ ys)
+digits_append {xs} {ys} of_xs of_ys i = elim (dec_lt i (length xs)) [
+      yes inside ↦ rw (get_or-append xs ys 0 i inside) (of_xs i)
+    | no outside ↦
+        rw (get_or-append_right xs ys 0 i (omega)) (of_ys (i - length xs))
+    ]
+
+pub digits_one : {x : ℕ} → x < 2 ^ 64 → AreDigits [ x ]
+digits_one small zero = small
+digits_one small (suc i) = omega only
+
+pub digits_take : {xs : List ℕ} (n : ℕ) → AreDigits xs → AreDigits (take n xs)
+digits_take {xs} n fit i = elim (dec_lt i n) [
+      yes inside ↦ rw (get_or-take n xs i 0 inside) (fit i)
+    | no outside ↦
+        let most : length (take n xs) ≤ i = omega (length-take n xs) in
+        rw (get_or-eq_default (take n xs) 0 {n = i} most) (omega only)
+    ]
+
+pub digits_drop : {xs : List ℕ} (n : ℕ) → AreDigits xs → AreDigits (drop n xs)
+digits_drop {xs} n fit i = rw (get_or-drop n xs i 0) (fit (n + i))
+
+pub digits_replicate : (n : ℕ) {x : ℕ} → x < 2 ^ 64 → AreDigits (replicate n x)
+digits_replicate n {x} small i = grind only (small, get_or-replicate, get_or-eq_default, length-replicate)
+
+pub zeros_replicate : (n : ℕ) → AreZeros (replicate n 0)
+zeros_replicate n i = grind only (get_or-replicate, get_or-eq_default, length-replicate)
+
+pub value-take : (xs : List ℕ) (n : ℕ) → n ≤ length xs → value (take n xs) ≡ value_below xs n
+value-take xs n inside =
+    ap (value_below (take n xs)) (length-take_of_le n xs inside)
+    ∙ value_below_same (take n xs) xs n λ i below. get_or-take n xs i 0 below
+
+pub value_cut : (xs : List ℕ) (n : ℕ) → n ≤ length xs
+    → value xs ≡ value (take n xs) + value (drop n xs) * weight n
+value_cut xs n inside =
+    ap value (sym (take-append-drop n xs)) ∙ value-append (take n xs) (drop n xs)
+    ∙ ap (λ it. value (take n xs) + value (drop n xs) * weight it) (length-take_of_le n xs inside)
+
+-- ---- Steps of a loop
+
+pub found : (xs : List ℕ) {i x : ℕ} → get_elem? xs i ≡ some x → (i < length xs) × (get_or xs i 0 ≡ x)
+found xs {i} {x} is = grind only (is, get_elem?-eq-get_or, get_elem?-eq-none)
+
+pub keeps_set : {old now : List ℕ} {i x : ℕ} → Keeps old now → x < 2 ^ 64 → Keeps old (set now i x)
+keeps_set {now = now} {i} {x} (fit, same) small = (digits_set fit small, length-set now i x ∙ same)
+
+-- The next digit of `xs`, where the whole is moved up by `at`.
+pub next_below : (xs : List ℕ) (i at : ℕ) {x : ℕ} → get_or xs i 0 ≡ x
+    → value_below xs (i + 1) * weight at ≡ value_below xs i * weight at + x * weight (at + i)
+next_below xs i at {x} is =
+    omega only (ap (λ it. it * weight at) (value_below-suc xs i ∙ ap (λ it. value_below xs i + it * weight i) is),
+      ap (λ it. x * it) (weight-add at i))
+
+-- ---- The top digit
+
+-- Two numbers that agree from `n` on, and the one whose digit below that is less.
+pub value_less : (xs ys : List ℕ) (i : ℕ)
+    → AreDigits xs
+    → ((j : ℕ) → i + 1 ≤ j → get_or xs j 0 ≡ get_or ys j 0)
+    → get_or xs i 0 < get_or ys i 0
+    → value xs < value ys
+value_less xs ys i fit same less =
+    let most = max (max (length xs) (length ys)) (i + 1) in
+    let far = le_ind (λ n. value_below xs n < value_below ys n) here (λ n past so_far.
+      rw (← add-one n, value_below-suc xs n, value_below-suc ys n, same n past) (omega only so_far))
+      most (omega only) in
+    omega only (far, value_past xs most (omega only), value_past ys most (omega only))
+  where
+    here : value_below xs (i + 1) < value_below ys (i + 1)
+    here = rw (value_below-suc xs i, value_below-suc ys i)
+        (omega only (value_fits xs i fit, mul-le-mul_right (weight i) less))
+
+pub value_same : (xs ys : List ℕ) → ((j : ℕ) → get_or xs j 0 ≡ get_or ys j 0) → value xs ≡ value ys
+value_same xs ys same =
+    let most = max (length xs) (length ys) in
+    sym (value_past xs most (omega only)) ∙ value_below_same xs ys most (λ i _. same i)
+    ∙ value_past ys most (omega only)
+
+-- With no zeros at the top, the length says how large the number is.
+pub top_weighs : (xs : List ℕ) (n : ℕ) → length xs ≡ n + 1 → 0 < get_or xs n 0 → weight n ≤ value xs
+top_weighs xs n is top =
+    rw is (omega only (value_below-suc xs n, mul-le-mul_right (weight n) top))
+
+-- ---- A part is changed
+
+mod _ (xs : List ℕ) (i j : ℕ) (order : i ≤ j) (inside : j ≤ length xs) where
+  front : take i (take j xs) ≡ take i xs
+  front = take-take i j xs ∙ ap (λ n. take n xs) (min-eq_left order)
+
+  pub value_parts :
+      value xs ≡ value_below xs i + value (drop i (take j xs)) * weight i + value (drop j xs) * weight j
+  value_parts =
+      let long = length-take_of_le j xs inside in
+      omega only (value_cut xs j inside, value_cut (take j xs) i (omega only (order, long)), ap value front,
+        value-take xs i (omega only (order, inside)))
+
+  pub value_replaced : {part new : List ℕ} → length part ≡ length (drop i (take j xs))
+      → new ≡ (take i (take j xs) ++ part) ++ drop j xs
+      → value new ≡ value_below xs i + value part * weight i + value (drop j xs) * weight j
+  value_replaced {part} {new} same is =
+      let long = length-take_of_le j xs inside in
+      let first : length (take i (take j xs)) ≡ i = length-take_of_le i (take j xs) (omega only (order, long)) in
+      let second : length (take i (take j xs) ++ part) ≡ j =
+        omega only (length-append (take i (take j xs)) part, first, same, length-drop i (take j xs), long, order) in
+      ap value is ∙ value-append (take i (take j xs) ++ part) (drop j xs)
+      ∙ ap (λ n. value (take i (take j xs) ++ part) + value (drop j xs) * weight n) second
+      ∙ ap (λ it. it + value (drop j xs) * weight j)
+          (value-append (take i (take j xs)) part
+            ∙ ap (λ n. value (take i (take j xs)) + value part * weight n) first
+            ∙ ap (λ it. it + value part * weight i)
+                (ap value front ∙ value-take xs i (omega only (order, inside))))
+
+  pub keeps_replaced : {part new : List ℕ} → AreDigits xs → Keeps (drop i (take j xs)) part
+      → new ≡ (take i (take j xs) ++ part) ++ drop j xs
+      → Keeps xs new
+  keeps_replaced {part} {new} fit (of_part, same) is =
+      let long = length-take_of_le j xs inside in
+      (subst AreDigits (sym is)
+          (digits_append (digits_append (digits_take i (digits_take j fit)) of_part) (digits_drop j fit)),
+        ap length is
+        ∙ omega only (length-append (take i (take j xs) ++ part) (drop j xs),
+            length-append (take i (take j xs)) part, length-take_of_le i (take j xs) (omega only (order, long)), same,
+            length-drop i (take j xs), long, order, length-drop j xs, inside))
+
+-- A number below a weight has nothing from there on.
+pub nothing_above : {x low high w : ℕ} → x ≡ low + high * w → x < w → high ≡ 0
+nothing_above {high = zero} _ _ = refl
+nothing_above {high = suc n} {w = w} is less = absurd (omega only (is, less))
+
+-- ---- Small numbers
+
+pub nil_writes : Writes [] 0
+nil_writes = ((λ i. omega only (get_or-eq_default {A = ℕ} [] 0 {n = i} (omega only))),
+    (λ more. absurd (omega only (more))), value-nil)
+
+-- Fewer digits, and a smaller number.
+pub shorter_is_less : (xs ys : List ℕ) → AreDigits xs → length xs < length ys
+    → 0 < get_or ys (length ys - 1) 0
+    → value xs < value ys
+shorter_is_less xs ys fit shorter top =
+    let least = top_weighs ys (length ys - 1) (omega only (shorter)) top in
+    let room = weight_mono {i = length xs} {j = length ys - 1} (omega only (shorter)) in
+    omega only (value_fits xs (length xs) fit, room, least)
+
+pub value_single : (xs : List ℕ) {x : ℕ} → length xs ≡ 1 → get_or xs 0 0 ≡ x → value xs ≡ x
+value_single xs {x} long is =
+    ap (value_below xs) (long ∙ omega only) ∙ value_below-suc xs 0
+    ∙ omega only (value_below-zero xs, is, ap (λ it. get_or xs 0 0 * it) weight-zero)
+
+-- A number below a weight, with no zeros at the top, has no more digits than the weight says.
+pub trimmed_fits : (xs : List ℕ) (n : ℕ) → IsTrimmed xs → value xs < weight n → length xs ≤ n
+trimmed_fits xs n trimmed less =
+    let no : ¬ (n + 1 ≤ length xs) =
+      λ longer.
+        let least = top_weighs xs (length xs - 1) (omega only (longer)) (trimmed (omega only (longer))) in
+        omega only (least, less, weight_mono {i = n} {j = length xs - 1} (omega only (longer))) in
+    omega only (no)
+
+pub value_none : (xs : List ℕ) → length xs ≡ 0 → value xs ≡ 0
+value_none xs none = ap (value_below xs) none ∙ value_below-zero xs
+
+-- ---- A quotient and a rest, put together
+
+pub quotient_is : (q r d : ℕ) {n : ℕ} → q * d + r ≡ n → r < d → (q ≡ n / d) × (r ≡ n % d)
+quotient_is q r d is small =
+    let some : 0 < d = omega only (small) in
+    let turned : r + q * d ≡ _ = omega only is in
+    (sym (ap (λ n. n / d) (sym turned) ∙ add-mul-div_right r q some ∙ ap (λ it. it + q) (div-eq_of_lt small)
+        ∙ omega only),
+      sym (ap (λ n. n % d) (sym turned) ∙ add-mul-mod_self_right r q d ∙ mod-eq_of_lt small))
+
+pub quotient_of : {w : ℕ} (q r : ℕ) → r < w → (r + q * w) / w ≡ q
+quotient_of {w} q r small = sym (quotient_is q r w {n = r + q * w} (omega only) small).0
+
+pub rest_of : {w : ℕ} (q r : ℕ) → r < w → (r + q * w) % w ≡ r
+rest_of {w} q r small = sym (quotient_is q r w {n = r + q * w} (omega only) small).1
+
+-- ---- One digit within the whole
+
+-- The digits below `i`, the one at `i`, and what is above.
+pub split_at : (xs : List ℕ) (i : ℕ) → i < length xs
+    → (above : ℕ) × (value xs ≡ value_below xs i + (get_or xs i 0 + above * 2 ^ 64) * weight i)
+split_at xs i inside =
+    let above = value (drop (i + 1) xs) in
+    let cut = value_cut xs (i + 1) (omega only inside) in
+    (above,
+      cut ∙ ap (λ it. it + above * weight (i + 1)) (value-take xs (i + 1) (omega only inside) ∙ value_below-suc xs i)
+        ∙ omega only (ap (λ it. above * it) (weight-suc i)))

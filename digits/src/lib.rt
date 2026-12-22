@@ -1,0 +1,54 @@
+// Copyright 2026 The num-bigint-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Numbers of any size as digits in base 2^64, the lowest first, and the loops that calculate with them.
+//!
+//! `BigUint` in `num_bigint` is built on these. A contract here speaks of the value of a slice of digits.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod adding;
+mod bits;
+mod bytes;
+mod comparing;
+pub mod constant;
+mod dividing;
+mod growing;
+mod montgomery;
+mod multiplying;
+mod radix;
+mod reciprocal;
+mod scaling;
+mod text;
+
+use std::alloc::{Layout, handle_alloc_error};
+
+pub use adding::{add_at, subtract_at};
+pub use bits::{Both, Either, Join, OneOf, count_ones, has_bit, join_with, lowest_one, width};
+pub use bytes::{of_bytes, of_halves, to_bytes, to_halves};
+pub use comparing::{compare, trim};
+pub use dividing::{divide_by, divide_by_digit, div_rem, rest_by_digit};
+pub use growing::{add_to, set_bit, shift_down_by, shifted_down, shifted_up, subtract_from, sum};
+pub use montgomery::{inverse_of, power_mod_odd, product_mod, raised, reduce, settle};
+pub use multiplying::{multiply, product};
+pub use radix::{of_radix, to_radix};
+pub use reciprocal::Divisor;
+pub use scaling::{multiply_add, shift_down, shift_up};
+pub use text::{parse, show};
+
+/// No machine holds a number with more digits than this. With these, the number of its bits still fits a `u64`.
+const MOST: usize = 1 << 57;
+
+/// How many digits there are. A slice that no memory can hold counts as running out of it.
+#[inline]
+pub fn count(digits: &[u64]) -> usize
+    ensures { result ≡ length digits.now }
+    ensures fits { result ≤ 2 ^ 57 }
+{
+    let count = digits.len();
+    if count > MOST {
+        handle_alloc_error(Layout::new::<u64>());
+    }
+    count
+}

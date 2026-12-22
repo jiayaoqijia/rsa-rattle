@@ -1,0 +1,284 @@
+-- Copyright 2026 The num-bigint-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Single bits, and what is done to all bits of two numbers.
+from RattleGenerated.Prelude use ThisTarget
+mod Bits {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, log2, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+use Rattle.digits.crate.needs {𝓁} as needs
+from Rattle.core.specs.Numbers.Bits use IsLowestOne, LeadingZeros, TrailingZeros, count_ones
+from Rattle.digits.crate.invariants {𝓁} use JoinedBelow
+from Rattle.digits.crate.proofs.Rows {𝓁} use written_below
+from Rattle.digits.specs use AreDigits, IsWidth, Writes, value, value_below, weight
+from Rattle.digits.specs.Lemmas.Ones use count_low, count_ones_is, count_split
+from Rattle.digits.specs.Lemmas.Values use
+    found, keeps_set, quotient_is, quotient_of, rest_of, split_at, value_below-suc, value_below-zero, value_fits,
+    value_none, value_past, weight_in_bits
+from native.Bits use
+    bit_and-one, log2_self-le, lt-log2_self, test_bit, test_bit-div-two-pow, test_bit-mod-two-pow, test_bit-zero,
+    test_bit_def, test_bit_of_lt-two-pow, two-pow-pos
+from native.Bool use eqb
+from native.List use get_or, get_or-eq_default, get_or-set-ne, length, set
+from native.Nat use add-mul-mod_self_right, div-add-mod, mod-lt, mul-le-mul_right, pow-add
+from std.Bool use cond
+from std.List use List
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- How many bits
+
+pub bits-width-returns-then-count-eq0 : needs.bits-width-returns-then-count-eq0-goal
+bits-width-returns-then-count-eq0 known =
+    let nothing = value_none known.args.digits.now (sym known.count-count.ensures.value ∙ known.if-count-eq0.is) in
+    (omega only (nothing), λ more. absurd (omega only (more)))
+
+widths : {t s : ℕ} (low n : ℕ) → 0 < t → LeadingZeros 64 t s → low < weight n
+    → IsWidth ((n + 1) * 64 - s) (low + t * weight n)
+widths {t} {s} low n more zeros less =
+    let k = log2 t in
+    let is = zeros.above_one more in
+    let upper : 2 ^ suc k * weight n ≡ 2 ^ ((n + 1) * 64 - s) =
+      ap (λ w. 2 ^ suc k * w) (weight_in_bits n) ∙ sym (pow-add 2 (suc k) (64 * n))
+          ∙ ap (λ it. 2 ^ it) (omega only is) in
+    let lower : 2 ^ k * weight n ≡ 2 ^ ((n + 1) * 64 - s - 1) =
+      ap (λ w. 2 ^ k * w) (weight_in_bits n) ∙ sym (pow-add 2 k (64 * n)) ∙ ap (λ it. 2 ^ it) (omega only is) in
+    (omega only (less, mul-le-mul_right (weight n) (lt-log2_self t), upper),
+      λ _. omega only (mul-le-mul_right (weight n) (log2_self-le t more), lower))
+
+pub bits-width-returns : needs.bits-width-returns-goal
+bits-width-returns known =
+    let digits = known.args.digits.now in
+    let count = known.count-count.result in
+    let long = known.count-count.ensures.value in
+    let (inside, is) = found digits known.element-digits.is in
+    let some_digits : ¬ (count ≡ 0) = known.if-count-eq0.is in
+    let next : length digits ≡ count - 1 + 1 = omega only (long, inside) in
+    let top : 0 < known.element-digits.value =
+      subst (λ it. 0 < it) (ap (λ n. get_or digits (n - 1) 0) (sym long) ∙ is)
+        (known.requires.1 (omega only (inside))) in
+    let whole : value digits ≡ value_below digits (count - 1) + known.element-digits.value * weight (count - 1) =
+      ap (value_below digits) next ∙ value_below-suc digits (count - 1)
+      ∙ ap (λ it. value_below digits (count - 1) + it * weight (count - 1)) is in
+    subst (IsWidth (count * 64 - known.leading_zeros.result)) (sym whole)
+      (subst (λ n. IsWidth (n * 64 - known.leading_zeros.result)
+          (value_below digits (count - 1) + known.element-digits.value * weight (count - 1))) {x = count - 1 + 1}
+        (omega only (next, long))
+        (widths (value_below digits (count - 1)) (count - 1) top known.leading_zeros.ensures.value
+          (value_fits digits (count - 1) known.requires.0)))
+
+-- ---- The lowest 1
+
+pub bits-lowest_one-loop-i-init : needs.bits-lowest_one-loop-i-init-goal
+bits-lowest_one-loop-i-init known = (omega only, value_below-zero known.args.digits.now)
+
+pub bits-lowest_one-loop-i-preserved : needs.bits-lowest_one-loop-i-preserved-goal
+bits-lowest_one-loop-i-preserved known =
+    let i = known.loop-i.i in
+    let (_, is) = found known.args.digits.now known.element-digits.is in
+    let next = value_below-suc known.args.digits.now i in
+    rw known.i.is (omega only (known.loop-i-test.is),
+      next ∙ omega only (known.loop-i.invariant.1, ap (λ it. it * weight i) (is ∙ known.if-digits-ne0.is)))
+
+lowest : {d z : ℕ} (above i : ℕ) → 0 < d → TrailingZeros 64 d z
+    → let n = (d + above * 2 ^ 64) * weight i in
+      let k = i * 64 + z in
+      (n % 2 ^ k ≡ 0) × (n / 2 ^ k % 2 ≡ 1)
+lowest {d} {z} above i more zeros =
+    let (few, odd) = zeros.below_one more in
+    let p = 2 ^ z in
+    let q = d / p in
+    let wide : p * (2 * 2 ^ (63 - z)) ≡ 2 ^ 64 =
+      ap (λ it. p * it) (sym (pow-add 2 1 (63 - z))) ∙ sym (pow-add 2 z (1 + (63 - z)))
+      ∙ ap (λ it. 2 ^ it) {y = 64} (omega only (few)) in
+    let whole : q * p ≡ d = omega only (div-add-mod d p, zeros.zeros) in
+    let k : 2 ^ (i * 64 + z) ≡ p * weight i =
+      ap (λ it. 2 ^ it) (omega only) ∙ pow-add 2 z (64 * i) ∙ ap (λ w. p * w) (sym (weight_in_bits i)) in
+    let twice = above * 2 ^ (63 - z) in
+    let is : (q + twice * 2) * 2 ^ (i * 64 + z) + 0 ≡ (d + above * 2 ^ 64) * weight i =
+      omega only (ap (λ it. (q + twice * 2) * it) k, ap (λ it. above * it * weight i) wide,
+          ap (λ it. it * weight i) whole) in
+    let (quotient, rest) = quotient_is (q + twice * 2) 0 (2 ^ (i * 64 + z)) is (two-pow-pos (i * 64 + z)) in
+    (sym rest, ap (λ it. it % 2) (sym quotient) ∙ add-mul-mod_self_right q twice 2 ∙ odd)
+
+pub bits-lowest_one-returns-then-digits-ne0 : needs.bits-lowest_one-returns-then-digits-ne0-goal
+bits-lowest_one-returns-then-digits-ne0 known =
+    let digits = known.args.digits.now in
+    let i = known.loop-i.i in
+    let (inside, is) = found digits known.element-digits.is in
+    let (above, whole) = split_at digits i inside in
+    let n : value digits ≡ (known.element-digits.value + above * 2 ^ 64) * weight i =
+      whole
+      ∙ omega only (known.loop-i.invariant.1, ap (λ it. (it + above * 2 ^ 64) * weight i) is) in
+    let some_digit : 0 < known.element-digits.value = omega only (known.if-digits-ne0.is) in
+    subst (λ n. IsLowestOne (some (i * 64 + known.trailing_zeros.result)) n) (sym n)
+      (lowest above i some_digit known.trailing_zeros.ensures.value)
+
+-- ---- How many are 1
+
+pub bits-count_ones-loop-i-preserved : needs.bits-count_ones-loop-i-preserved-goal
+bits-count_ones-loop-i-preserved known =
+    let digits = known.args.digits.now in
+    let i = known.loop-i.i in
+    let (_, few, so_far) = known.loop-i.invariant in
+    let (_, is) = found digits known.element-digits.is in
+    let k = 64 * i in
+    let low = value_below digits i in
+    let d = known.element-digits.value in
+    let fits : low < 2 ^ k = subst (λ w. low < w) (weight_in_bits i) (value_fits digits i known.requires) in
+    let next : value_below digits (i + 1) ≡ low + d * 2 ^ k =
+      value_below-suc digits i ∙ ap (λ it. low + it * weight i) is ∙ ap (λ w. low + d * w) (weight_in_bits i) in
+    let all : count_ones (64 * (i + 1)) (value_below digits (i + 1)) ≡ count_ones k low + count_ones 64 d =
+      ap (count_ones (64 * (i + 1))) next ∙ ap (λ it. count_ones it (low + d * 2 ^ k)) {y = 64 + k} (omega only)
+      ∙ count_split 64 k (low + d * 2 ^ k)
+      ∙ omega only (count_low k (low + d * 2 ^ k), ap (count_ones k) (rest_of d low fits),
+          ap (count_ones 64) (quotient_of d low fits)) in
+    rw known.i.is (omega only (known.loop-i-test.is),
+      omega only (few, known.ones.is, known.count_ones.ensures.value.1),
+      omega only (known.ones.is, so_far, known.count_ones.ensures.value.0, all))
+
+pub bits-count_ones-returns : needs.bits-count_ones-returns-goal
+bits-count_ones-returns known =
+    let digits = known.args.digits.now in
+    let i = known.loop-i.i in
+    let (within, _, so_far) = known.loop-i.invariant in
+    let all : i ≡ length digits = omega only (within, known.loop-i-test.is, known.count-count.ensures.value) in
+    let fits : value digits < 2 ^ (64 * i) =
+      subst (λ w. value digits < w) (ap weight (sym all)
+          ∙ weight_in_bits i) (value_fits digits (length digits) known.requires) in
+    so_far ∙ ap (λ n. count_ones (64 * i) (value_below digits n)) all ∙ count_ones_is (64 * i) (value digits) fits
+
+-- ---- One bit
+
+pub bits-has_bit-returns-then-at-len : needs.bits-has_bit-returns-then-at-len-goal
+bits-has_bit-returns-then-at-len known =
+    let digits = known.args.digits.now in
+    let i = known.args.i in
+    let few : value digits < 2 ^ (64 * length digits) =
+      subst (λ w. value digits < w) (weight_in_bits (length digits))
+          (value_fits digits (length digits) known.requires) in
+    sym (test_bit_of_lt-two-pow (64 * length digits) (value digits) i few
+      (omega only (known.if-at-len.is, known.len.ensures.value, known.at.is)))
+
+pub bits-has_bit-returns : needs.bits-has_bit-returns-goal
+bits-has_bit-returns known =
+    let digits = known.args.digits.now in
+    let i = known.args.i in
+    let at = known.at.result in
+    let d = known.element-digits.value in
+    let (inside, is) = found digits known.element-digits.is in
+    let (above, whole) = split_at digits at inside in
+    let r = i % 64 in
+    let low = value_below digits at in
+    let k = 64 * at in
+    let in_bits : value digits ≡ low + (d + above * 2 ^ 64) * 2 ^ k =
+      whole ∙ ap (λ it. low + (it + above * 2 ^ 64) * weight at) is
+      ∙ ap (λ w. low + (d + above * 2 ^ 64) * w) (weight_in_bits at) in
+    let fits : low < 2 ^ k = subst (λ w. low < w) (weight_in_bits at) (value_fits digits at known.requires) in
+    let up : value digits / 2 ^ k ≡ d + above * 2 ^ 64 =
+      ap (λ n. n / 2 ^ k) in_bits ∙ quotient_of (d + above * 2 ^ 64) low fits in
+    let same : test_bit (value digits) i ≡ test_bit d r =
+      ap (test_bit (value digits)) {y = k + r} (omega only (known.at.is, div-add-mod i 64))
+      ∙ sym (test_bit-div-two-pow k (value digits) r)
+      ∙ ap (λ n. test_bit n r) up
+      ∙ below_digit (d + above * 2 ^ 64) r (mod-lt i (omega only))
+      ∙ ap (λ n. test_bit n r) (rest_of above d known.ranges-digits.value) in
+    sym (same ∙ test_bit_def d r ∙ ap (λ it. eqb it 1) (sym (one_bit (d / 2 ^ r))))
+  where
+    below_digit : (n r : ℕ) → r < 64 → test_bit n r ≡ test_bit (n % 2 ^ 64) r
+    below_digit n r small = grind only (test_bit-mod-two-pow 64 n r, small)
+    one_bit : (n : ℕ) → bit_and n 1 ≡ n % 2
+    one_bit n = bit_and-one n ∙ ap (λ it. cond it 1 0) (test_bit-zero n) ∙ go (n % 2) (mod-lt n (omega only))
+      where
+        go : (b : ℕ) → b < 2 → cond (eqb b 1) 1 0 ≡ b
+        go zero _ = refl
+        go (suc zero) _ = refl
+        go (suc (suc _)) big = absurd (omega only (big))
+
+-- ---- All bits of two numbers
+
+mod _ (join : ℕ → ℕ → ℕ)
+    (splits : (k x y above_x above_y : ℕ) → x < 2 ^ k → y < 2 ^ k
+        → join (x + above_x * 2 ^ k) (y + above_y * 2 ^ k) ≡ join x y + join above_x above_y * 2 ^ k) where
+  no_bits : join 0 0 ≡ 0
+  no_bits = omega only (splits 0 0 0 0 0 (omega only) (omega only))
+
+  join_start : {old other : List ℕ} → AreDigits old → JoinedBelow join old other old 0
+  join_start {old} {other} fit =
+      ((fit, refl), omega only, (λ _ _. refl),
+        value_below-zero old ∙ sym no_bits
+          ∙ ap (λ it. join it 0) (sym (value_below-zero old))
+          ∙ ap (λ it. join (value_below old 0) it) (sym (value_below-zero other)))
+
+  join_step : {old other now : List ℕ} {i x y d : ℕ} → AreDigits old → AreDigits other
+      → JoinedBelow join old other now i → i < length now
+      → get_or now i 0 ≡ x → get_or other i 0 ≡ y → d ≡ join x y → d < 2 ^ 64
+      → JoinedBelow join old other (set now i d) (i + 1)
+  join_step {old} {other} {now} {i} {x} {y} {d} of_old of_other (keeps, within, same, so_far) inside x_is y_is is fits =
+      let old_is : get_or old i 0 ≡ x = sym (same i (omega only)) ∙ x_is in
+      let part = λ (xs : List ℕ) (fit : AreDigits xs).
+        subst (λ w. value_below xs i < w) (weight_in_bits i) (value_fits xs i fit) in
+      let next = λ (xs : List ℕ) (x : ℕ) (is : get_or xs i 0 ≡ x).
+        value_below-suc xs i ∙ ap (λ it. value_below xs i + it * weight i) is
+        ∙ ap (λ w. value_below xs i + x * w) (weight_in_bits i) in
+      (keeps_set keeps fits, omega only (inside, keeps.1),
+        (λ j above. get_or-set-ne now i j d 0 (λ e. omega only (e, above)) ∙ same j (omega only (above))),
+        written_below now i d inside
+          ∙ ap (λ it. it + d * weight i) so_far
+          ∙ ap (λ it. join (value_below old i) (value_below other i) + it * weight i) is
+          ∙ ap (λ w. join (value_below old i) (value_below other i) + join x y * w) (weight_in_bits i)
+          ∙ sym (splits (64 * i) (value_below old i) (value_below other i) x y (part old of_old) (part other of_other))
+          ∙ ap (λ it. join it (value_below other i + y * 2 ^ (64 * i))) (sym (next old x old_is))
+          ∙ ap (λ it. join (value_below old (i + 1)) it) (sym (next other y y_is)))
+
+pub bits-join_with-join_within-requires : needs.bits-join_with-join_within-requires-goal
+bits-join_with-join_within-requires g known =
+    let before = known.deref_mut.ensures.before in
+    (subst AreDigits (sym before) known.lengthen.ensures.room.0, known.requires.1,
+      omega only (known.lengthen.ensures.room.1, known.len.ensures.value, ap (length {A = ℕ}) before))
+
+pub bits-join_with-trim-requires : needs.bits-join_with-trim-requires-goal
+bits-join_with-trim-requires g known =
+    subst AreDigits known.deref_mut.ensures.after known.join_within.ensures.keeps.0
+
+pub bits-join_with-returns : needs.bits-join_with-returns-goal
+bits-join_with-returns g known =
+    subst (Writes known.args.digits.new)
+      (ap value (sym known.deref_mut.ensures.after) ∙ known.join_within.ensures.unnamed-2
+        ∙ ap (λ it. g.J-Join.join it (value known.args.other.now))
+            (ap value known.deref_mut.ensures.before ∙ known.lengthen.ensures.unnamed-2))
+      known.trim.ensures.value
+
+pub bits-join_within-loop-i-init : needs.bits-join_within-loop-i-init-goal
+bits-join_within-loop-i-init g known = (omega only, join_start g.J-Join.join g.J-Join.splits known.requires.0)
+
+pub bits-join_within-loop-i-preserved : needs.bits-join_within-loop-i-preserved-goal
+bits-join_within-loop-i-preserved g known =
+    let (within, so_far) = known.loop-i.invariant in
+    let (inside, x_is) = found known.loop-i.digits known.element-digits.is in
+    let (inside', y_is) = found known.args.other.now known.element-other.is in
+    rw known.i.is (omega only (inside'),
+      join_step g.J-Join.join g.J-Join.splits known.requires.0 known.requires.1 so_far inside x_is y_is
+        known.digit-digits.ensures.value known.digit-digits.range)
+
+pub bits-join_within-loop-j-preserved : needs.bits-join_within-loop-j-preserved-goal
+bits-join_within-loop-j-preserved g known =
+    let (within, so_far) = known.loop-j.invariant in
+    let (inside, x_is) = found known.loop-j.digits known.element-digits.is in
+    rw known.j.is (omega only (within),
+      join_step g.J-Join.join g.J-Join.splits known.requires.0 known.requires.1 so_far inside x_is
+        (get_or-eq_default known.args.other.now 0 {n = known.loop-j.j} (omega only (within)))
+        known.digit-digits-2.ensures.value known.digit-digits-2.range)
+
+pub bits-join_within-returns-clause-unnamed-2 : needs.bits-join_within-returns-clause-unnamed-2-goal
+bits-join_within-returns-clause-unnamed-2 g known =
+    let (longer, ((_, long), within, _, all)) = known.loop-j.invariant in
+    let j = known.loop-j.j in
+    let old = known.args.digits.old in
+    let other = known.args.other.now in
+    let end : j ≡ length known.loop-j.digits = omega only (within, long, known.loop-j-test.is,
+        known.len-2.ensures.value) in
+    ap value known.end-digits
+    ∙ ap (value_below known.loop-j.digits) (sym end) ∙ all
+    ∙ ap (λ it. g.J-Join.join it (value_below other j)) (ap (value_below old) (end ∙ long))
+    ∙ ap (λ it. g.J-Join.join (value old) it) (value_past other j longer)

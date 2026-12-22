@@ -1,0 +1,158 @@
+-- Copyright 2026 The rsa-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Numbers as trimmed digits.
+from RattleGenerated.Prelude use ThisTarget
+mod Boxed {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.rsa.crate.needs {𝓁} as needs
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_clones
+from Rattle.digits.specs use AllBelow, IsTrimmed, highest_first, lowest_first, value
+from Rattle.digits.specs.Lemmas.Places use few_digits, lowest-fits, value-cons
+from Rattle.digits.specs.Lemmas.Values use found, top_weighs, value-nil, value-one, value_none, weight_pos
+from Rattle.rsa.specs use i2osp, low_bytes, os2ip
+from Rattle.rsa.specs.Lemmas.Bytes use bytes_below, low_unique, padded, take-low_bytes, turned
+from native.Bool use eqb, eqb-eq-true_iff, ltb
+from native.List use get_or, length, length-reverse, take
+from native.Nat use pow-le-pow_right
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], reverse, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none as None, some as Some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- Digits without zeros at the top have the value 0 only if there are none.
+pub empty_is_zero : (xs : List ℕ) → IsTrimmed xs → eqb (length xs) 0 ≡ eqb (value xs) 0
+empty_is_zero xs trimmed =
+    let cases : (length xs ≡ 0) ⊎ (0 < length xs) = omega only in
+    elim cases [
+      inl none ↦ ap (λ it. eqb it 0) (none ∙ sym (value_none xs none))
+    | inr more ↦
+        let weighs = top_weighs xs (length xs - 1) (omega only (more)) (trimmed more) in
+        grind only (more, weighs, weight_pos (length xs - 1))
+    ]
+
+-- A number above 0 has digits.
+pub some_digits : (xs : List ℕ) → 0 < value xs → 0 < length xs
+some_digits xs above =
+    let cases : (length xs ≡ 0) ⊎ (0 < length xs) = omega only in
+    elim cases [ inl none ↦ absurd (omega only (above, value_none xs none)) | inr more ↦ more ]
+
+-- The lowest digit says whether it is odd.
+pub parity : (xs : List ℕ) → value xs % 2 ≡ get_or xs 0 0 % 2
+unfolding get_or
+parity [] = ap (λ it. it % 2) value-nil
+parity (x ∷ xs) = ap (λ it. it % 2) (value-cons x xs) ∙ omega only
+
+pub boxed-impl-BoxedUint-from_be_slice_vartime-returns : needs.boxed-impl-BoxedUint-from_be_slice_vartime-returns-goal
+boxed-impl-BoxedUint-from_be_slice_vartime-returns known =
+    let copied : known.to_vec-turned.result ≡ known.args.bytes.now =
+      equal_clones known.args.bytes.now known.to_vec-turned.result known.to_vec-turned.ensures.value in
+    let reversed : known.deref.result.now ≡ reverse known.args.bytes.now =
+      grind (known.deref.ensures.value, known.deref_mut.ensures.before, known.deref_mut.ensures.after,
+        known.reverse.ensures.value, copied) in
+    known.of_bytes.ensures.value.2 ∙ ap (λ it. lowest_first 256 it) reversed ∙ turned known.args.bytes.now
+
+pub boxed-impl-BoxedUint-from_u64-returns : needs.boxed-impl-BoxedUint-from_u64-returns-goal
+boxed-impl-BoxedUint-from_u64-returns known =
+    known.trim.ensures.value.2 ∙ ap value known.vec!from_array-digits.ensures.value ∙ value-one known.args.n
+
+pub boxed-impl-BoxedUint-is_zero-returns : needs.boxed-impl-BoxedUint-is_zero-returns-goal
+boxed-impl-BoxedUint-is_zero-returns known =
+    known.is_empty.ensures.value ∙ empty_is_zero known.fields_of-self.digits known.invariant_of-self.written.1
+    ∙ ap (λ it. eqb it 0) (sym known.fields_of-self.is)
+
+pub boxed-impl-BoxedUint-is_odd-returns : needs.boxed-impl-BoxedUint-is_odd-returns-goal
+boxed-impl-BoxedUint-is_odd-returns known =
+    let xs = known.fields_of-self.digits in
+    let odd : known.args.self.now % 2 ≡ get_or xs 0 0 % 2 = ap (λ it. it % 2) known.fields_of-self.is ∙ parity xs in
+    elim known.after-if-not-is_empty.branch [
+      inl way ↦
+        let (_, digit) = found way.deref.result.now way.element-value.is in
+        let first : get_or xs 0 0 ≡ way.element-value.value =
+          ap (λ it. get_or it 0 0) (sym way.deref.ensures.value) ∙ digit in
+        way.value-is ∙ grind only (odd, first, way.if-deref-eq1.is)
+    | inr way ↦
+        elim way.not-then-not-is_empty.branch [
+          inl other ↦
+            let none : length xs ≡ 0 =
+              (eqb-eq-true_iff (length xs) 0).0 (sym known.is_empty.ensures.value ∙ other.if-not-is_empty.is) in
+            let zero_value : known.args.self.now ≡ 0 = known.fields_of-self.is ∙ value_none xs none in
+            way.value-is ∙ grind only (zero_value)
+        | inr other ↦
+            let (_, digit) = found other.deref.result.now other.element-value.is in
+            let first : get_or xs 0 0 ≡ other.element-value.value =
+              ap (λ it. get_or it 0 0) (sym other.deref.ensures.value) ∙ digit in
+            way.value-is ∙ grind only (odd, first, other.if-deref-eq1.is)
+        ]
+    ]
+
+pub boxed-impl-BoxedUint-rem-div_rem-rest-requires-clause-unnamed-2 :
+    needs.boxed-impl-BoxedUint-rem-div_rem-rest-requires-clause-unnamed-2-goal
+boxed-impl-BoxedUint-rem-div_rem-rest-requires-clause-unnamed-2 known =
+    let xs = known.fields_of-divisor.digits in
+    let is : known.deref-2.result.now ≡ xs = known.deref-2.ensures.value in
+    let above : 0 < value xs = subst (λ it. 0 < it) known.fields_of-divisor.is known.requires in
+    subst (λ it. (0 < length it) × IsTrimmed it) (sym is) (some_digits xs above, known.invariant_of-divisor.written.1)
+
+pub boxed-impl-BoxedUint-less_one-subtract_from-requires-clause-enough :
+    needs.boxed-impl-BoxedUint-less_one-subtract_from-requires-clause-enough-goal
+boxed-impl-BoxedUint-less_one-subtract_from-requires-clause-enough known =
+    let same = equal_clones _ _ known.clone-digits.ensures.value in
+    let above : 0 < value known.fields_of-self.digits = subst (λ it. 0 < it) known.fields_of-self.is known.requires in
+    omega only (value-one 1, ap value same, above)
+
+pub boxed-impl-BoxedUint-less_one-returns : needs.boxed-impl-BoxedUint-less_one-returns-goal
+boxed-impl-BoxedUint-less_one-returns known =
+    let same = equal_clones _ _ known.clone-digits.ensures.value in
+    known.subtract_from.ensures.value.2 ∙ omega only (value-one 1, ap value same, known.fields_of-self.is)
+
+pub boxed-impl-BoxedUint-to_octets-returns-then-len-len : needs.boxed-impl-BoxedUint-to_octets-returns-then-len-len-goal
+boxed-impl-BoxedUint-to_octets-returns-then-len-len known =
+    let bytes = known.to_bytes-bytes.result in
+    let (trimmed, is) = known.to_bytes-bytes.ensures.value in
+    let v_is : lowest_first 256 bytes ≡ known.args.self.now =
+      is ∙ ap value known.deref.ensures.value ∙ sym known.fields_of-self.is in
+    let long : known.args.len < length bytes = omega only (known.if-len-len.is, known.len.ensures.value) in
+    let big : ltb known.args.self.now (256 ^ known.args.len) ≡ false =
+      grind only (few_digits 256 (omega only) bytes known.args.len trimmed, v_is, long) in
+    sym (ap (λ it. cond it (Some (i2osp known.args.self.now known.args.len)) None) big)
+
+pub boxed-impl-BoxedUint-to_octets-returns : needs.boxed-impl-BoxedUint-to_octets-returns-goal
+boxed-impl-BoxedUint-to_octets-returns known =
+    let bytes = known.to_bytes-bytes.result in
+    let len = known.args.len in
+    let (trimmed, is) = known.to_bytes-bytes.ensures.value in
+    let v_is : lowest_first 256 bytes ≡ known.args.self.now =
+      is ∙ ap value known.deref.ensures.value ∙ sym known.fields_of-self.is in
+    let short : length bytes ≤ len = omega only (known.if-len-len.is, known.len.ensures.value) in
+    let (_, long, kept) = padded short known.resize.ensures.value in
+    let padded_bytes = known.borrow-resize.new in
+    let below : AllBelow 256 padded_bytes = bytes_below {0} padded_bytes known.ranges-returned-bytes.bytes-facts.1 in
+    let low : padded_bytes ≡ low_bytes known.args.self.now len =
+      low_unique padded_bytes below ∙ ap (λ it. low_bytes it (length padded_bytes)) (kept ∙ v_is)
+        ∙ ap (λ it. low_bytes known.args.self.now it) long in
+    let turned_is : known.borrow-deref_mut.new ≡ reverse padded_bytes =
+      grind (known.deref_mut.ensures.before, known.deref_mut.ensures.after, known.reverse.ensures.value) in
+    let small : ltb known.args.self.now (256 ^ len) ≡ true =
+      grind only (lowest-fits 256 (omega only) bytes (bytes_below {0} bytes known.to_bytes-bytes.range-facts.1),
+        pow-le-pow_right {n = 256} (omega only) short, v_is) in
+    ap Some (turned_is ∙ ap reverse low)
+      ∙ sym (ap (λ it. cond it (Some (i2osp known.args.self.now len)) None) small)
+
+pub boxed-octets_of_words-returns : needs.boxed-octets_of_words-returns-goal
+boxed-octets_of_words-returns known =
+    let bytes = known.to_bytes_whole-bytes.result in
+    let (long, is) = known.to_bytes_whole-bytes.ensures.value in
+    let v = value known.args.words.now in
+    let len = known.args.len in
+    let whole : bytes ≡ low_bytes v (length bytes) =
+      low_unique bytes (bytes_below {0} bytes known.to_bytes_whole-bytes.range-facts.1)
+        ∙ ap (λ it. low_bytes it (length bytes)) is in
+    let cut : known.borrow-truncate.new ≡ low_bytes v len =
+      known.truncate.ensures.keeps ∙ ap (take len) whole
+        ∙ take-low_bytes v len (length bytes) (omega only (long, known.requires.1)) in
+    let turned_is : known.borrow-deref_mut.new ≡ reverse known.borrow-truncate.new =
+      grind (known.deref_mut.ensures.before, known.deref_mut.ensures.after, known.reverse.ensures.value) in
+    turned_is ∙ ap reverse cut

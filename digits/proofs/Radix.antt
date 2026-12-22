@@ -1,0 +1,777 @@
+-- Copyright 2026 The num-bigint-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Numbers from and to digits in a small base.
+from RattleGenerated.Prelude use ThisTarget
+mod Radix {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.digits.crate.needs {𝓁} as needs
+from Rattle.digits.crate.proofs.Bytes {𝓁} use no_digits
+from Rattle.digits.crate.proofs.Quotients {𝓁} use appended_to, copied
+from Rattle.digits.specs use AllBelow, AreDigits, IsTrimmed, highest_first, lowest_first, value, value_below, weight
+from Rattle.digits.specs.Lemmas.Places use
+    below-append, below-drop, below-one, below-take, below-zeros, few_digits, highest-append, highest-last, lowest-last,
+    lowest-append, lowest-padding, pow_groups, trimmed-append, trimmed-join
+from Rattle.digits.specs.Lemmas.Values use
+    digits_append, digits_one, found, rest_of, top_weighs, value-append, value-nil, value-one, value_below-suc,
+    value_below-zero, value_none, value_single, weight-one, weight-suc, weight_def, weight_mono, weight_pos
+from native.List use
+    drop, get_elem?, get_or, length, length-append, length-drop, length-replicate, length-take, length-take_of_le,
+    replicate, take, take-append-drop, take-take, take_of_length-le
+from native.Bool use eqb-eq-true_iff
+from native.Bits use two-pow-le-two-pow
+from native.Nat use
+    pow-le-pow_left, div-add-mod, div-lt_iff_lt-mul, le-div_iff_mul-le, le_of_lt, min-eq_left, mod-lt, mul-le-mul_left,
+    mul-le-mul_right, one-le-pow, pow-add, pow-le-pow_right, suc-mul, pow-suc, pow-zero
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use none, some
+from std.Path use ap, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Groups
+
+at_least_two_pow : {r : ℕ} (n : ℕ) → 2 ≤ r → 2 ^ n ≤ r ^ n
+at_least_two_pow n two = pow-le-pow_left two n
+
+-- One more factor keeps the power small.
+few_factors : {r p : ℕ} → 2 ≤ r → r ^ p < 2 ^ 64 → p < 64
+few_factors {r} {p} two small =
+    let cases : (p < 64) ⊎ (64 ≤ p) = omega only in
+    elim cases [
+      inl few ↦ few
+    | inr many ↦
+        absurd (omega only (small, at_least_two_pow p two, two-pow-le-two-pow 64 p many))
+    ]
+
+pub radix-at_once-loop-scale-preserved : needs.radix-at_once-loop-scale-preserved-goal
+radix-at_once-loop-scale-preserved known =
+    let (_, _, so_far) = known.loop-scale.invariant in
+    let r = known.args.radix in
+    let next : known.scale.result ≡ r ^ (known.loop-scale.power + 1) =
+      known.scale.is ∙ ap (λ it. it * r) so_far ∙ sym (pow-suc r known.loop-scale.power)
+      ∙ ap (λ n. r ^ n) {y = known.loop-scale.power + 1} (omega only) in
+    rw known.power.is (omega only,
+      few_factors known.requires.0 (subst (λ it. it < 2 ^ 64) next known.scale.range), next)
+
+pub radix-at_once-loop-scale-smaller : needs.radix-at_once-loop-scale-smaller-goal
+radix-at_once-loop-scale-smaller known =
+    let (_, _, so_far) = known.loop-scale.invariant in
+    let r = known.args.radix in
+    let more : 0 < known.loop-scale.scale =
+      subst (λ it. 0 < it) (sym so_far) (one-le-pow known.loop-scale.power r (omega only (known.requires.0))) in
+    let double = mul-le-mul_left known.loop-scale.scale known.requires.0 in
+    omega only (known.scale.is, known.scale.range, double, more)
+
+pub radix-all_below-returns-then-digits-radix : needs.radix-all_below-returns-then-digits-radix-goal
+radix-all_below-returns-then-digits-radix known below =
+    let (inside, is) = found known.args.digits.now known.element-digits.is in
+    omega only (below known.loop-i.i inside, is, known.if-digits-radix.is)
+
+pub radix-all_below-loop-i-preserved : needs.radix-all_below-loop-i-preserved-goal
+radix-all_below-loop-i-preserved known j below =
+    let (inside, is) = found known.args.digits.now known.element-digits.is in
+    let cases : (j < known.loop-i.i) ⊎ (j ≡ known.loop-i.i) = omega only (below, known.i.is) in
+    elim cases [
+      inl earlier ↦ known.loop-i.invariant j earlier
+    | inr here ↦ omega only (ap (λ n. get_or known.args.digits.now n 0) here, is, known.if-digits-radix.is)
+    ]
+
+-- ---- A few digits
+
+pub take_more : (xs : List ℕ) (i : ℕ) {x : ℕ} → get_elem? xs i ≡ some x → take (i + 1) xs ≡ take i xs ++ [ x ]
+take_more [] i is = absurd (omega only ((found [] {i = i} is).0))
+take_more (y ∷ xs) zero is = ap (λ it. it ∷ []) (found (y ∷ xs) {i = 0} is).1
+take_more (y ∷ xs) (suc i) is = ap (λ n. take n (y ∷ xs)) {y = suc (i + 1)} (omega only)
+    ∙ ap (λ it. y ∷ it) (take_more xs i is)
+
+few_more : {number x r i : ℕ} → number < r ^ i → x < r → number * r + x < r ^ (i + 1)
+few_more {number} {x} {r} {i} small fits =
+    omega only (mul-le-mul_right r small, fits, pow-suc r i, ap (λ n. r ^ n) {x = i + 1} {y = suc i} (omega only))
+
+-- The next of the digits is there, and the number so far has room for it.
+few_next : {xs : List ℕ} {i x r number : ℕ} → AllBelow r xs × (2 ≤ r) × (r ^ length xs ≤ 2 ^ 64)
+    → get_elem? xs i ≡ some x → number < r ^ i
+    → (x < r) × (number * r + x < r ^ (i + 1)) × (r ^ (i + 1) ≤ 2 ^ 64)
+few_next {xs} {i} {x} {r} (below, two, room) is small =
+    let (inside, here) = found xs is in
+    let fits : x < r = omega only (below i inside, here) in
+    (fits, few_more {r = r} {i = i} small fits,
+      omega only (pow-le-pow_right {n = r} (omega only (two)) {i = i + 1} {j = length xs} (omega only (inside)), room))
+
+pub radix-few-overflow_mul-number : needs.radix-few-overflow_mul-number-goal
+radix-few-overflow_mul-number known =
+    let xs = known.args.digits.now in
+    let r = known.args.radix in
+    let i = known.loop-i.i in
+    let (below, two, room) = known.requires in
+    let inside : i + 1 ≤ length xs = omega only (known.loop-i-test.is, known.len.ensures.value) in
+    let power = pow-le-pow_right {n = r} (omega only (two)) {i = i + 1} {j = length xs} inside in
+    omega only (mul-le-mul_right r known.loop-i.invariant.2, two, pow-suc r i,
+      ap (λ n. r ^ n) {x = i + 1} {y = suc i} (omega only), power, room)
+
+pub radix-few-overflow_add-number : needs.radix-few-overflow_add-number-goal
+radix-few-overflow_add-number known =
+    let next = few_next known.requires known.element-digits.is known.loop-i.invariant.2 in
+    omega only (next.1, next.2)
+
+pub radix-few-loop-i-preserved : needs.radix-few-loop-i-preserved-goal
+radix-few-loop-i-preserved known =
+    let xs = known.args.digits.now in
+    let r = known.args.radix in
+    let i = known.loop-i.i in
+    let (_, so_far, small) = known.loop-i.invariant in
+    let next = few_next known.requires known.element-digits.is small in
+    rw (known.i.is, known.number.is) (omega only ((found xs known.element-digits.is).0),
+      ap (λ it. it * r + known.element-digits.value) so_far
+          ∙ sym (highest-last r (take i xs) known.element-digits.value)
+        ∙ ap (highest_first r) (sym (take_more xs i known.element-digits.is)),
+      next.1)
+
+pub radix-few-returns : needs.radix-few-returns-goal
+radix-few-returns known =
+    let xs = known.args.digits.now in
+    let (within, so_far, small) = known.loop-i.invariant in
+    let end : known.loop-i.i ≡ length xs = omega only (within, known.loop-i-test.is, known.len.ensures.value) in
+    (so_far ∙ ap (highest_first known.args.radix) (take_of_length-le xs (omega only (end))),
+      subst (λ n. known.loop-i.number < known.args.radix ^ n) end small)
+
+-- ---- Groups of digits are read
+
+-- The digits from `i` up to `i + n`.
+group : (xs : List ℕ) (i n : ℕ) → i + n ≤ length xs
+    → let part = drop i (take (i + n) xs) in
+      (length part ≡ n) × (take (i + n) xs ≡ take i xs ++ part)
+group xs i n inside =
+    let long = length-take_of_le (i + n) xs inside in
+    (length-drop i (take (i + n) xs) ∙ omega only (long),
+      sym (take-append-drop i (take (i + n) xs))
+        ∙ ap (λ it. it ++ drop i (take (i + n) xs)) (take-take i (i + n) xs
+          ∙ ap (λ k. take k xs) (min-eq_left (omega only))))
+
+group_is : (r : ℕ) (xs : List ℕ) (i n : ℕ) → i + n ≤ length xs
+    → highest_first r (take (i + n) xs)
+        ≡ highest_first r (take i xs) * r ^ n + highest_first r (drop i (take (i + n) xs))
+group_is r xs i n inside =
+    let (long, whole) = group xs i n inside in
+    ap (highest_first r) whole ∙ highest-append r (take i xs) (drop i (take (i + n) xs))
+    ∙ ap (λ k. highest_first r (take i xs) * r ^ k + highest_first r (drop i (take (i + n) xs))) long
+
+group_below : {r : ℕ} {xs : List ℕ} (i n : ℕ) → AllBelow r xs → AllBelow r (drop i (take (i + n) xs))
+group_below {r} {xs} i n below = below-drop r i (below-take r (i + n) below)
+
+pub radix-of_groups-loop-left-init : needs.radix-of_groups-loop-left-init-goal
+radix-of_groups-loop-left-init known =
+    let xs = known.args.text.now in
+    let r = known.args.radix in
+    let all = take_of_length-le xs {i = known.len-left.result} (omega only (known.len-left.ensures.value)) in
+    let start = no_digits (highest_first r xs) known.with_capacity-digits.ensures.value in
+    (omega only (known.len-left.ensures.value), start.0,
+      ap (λ it. value known.with_capacity-digits.result + highest_first r it * weight
+          (length known.with_capacity-digits.result)) all
+        ∙ start.1)
+
+pub radix-of_groups-few-requires : needs.radix-of_groups-few-requires-goal
+radix-of_groups-few-requires known =
+    let (below, two, more, whole) = known.requires in
+    let n = known.args.power in
+    let left = known.left.result in
+    let inside : left + n ≤ length known.args.text.now =
+      omega only (known.loop-left.invariant.0, known.left.is, known.loop-left-test.is) in
+    subst (λ it. AllBelow known.args.radix it × (2 ≤ known.args.radix) × (known.args.radix ^ length it ≤ 2 ^ 64))
+      (sym known.index.ensures.value)
+      (group_below left n below, two,
+        omega only (ap (λ k. known.args.radix ^ k) (group known.args.text.now left n inside).0, whole))
+
+pub radix-of_groups-loop-left-preserved : needs.radix-of_groups-loop-left-preserved-goal
+radix-of_groups-loop-left-preserved known =
+    let (_, _, _, whole) = known.requires in
+    let (within, fit, so_far) = known.loop-left.invariant in
+    let r = known.args.radix in
+    let xs = known.args.text.now in
+    let n = known.args.power in
+    let left = known.left.result in
+    let digit = known.few.result in
+    let digits = known.loop-left.digits in
+    let w = weight (length digits) in
+    let back : left + n ≡ known.loop-left.left = omega only (known.left.is, known.loop-left-test.is) in
+    let inside : left + n ≤ length xs = omega only (within, back) in
+    let is : digit ≡ highest_first r (drop left (take (left + n) xs)) =
+      known.few.ensures.value.0 ∙ ap (highest_first r) known.index.ensures.value in
+    let cut : highest_first r (take known.loop-left.left xs) ≡ highest_first r (take left xs) * 2 ^ 64 + digit =
+      ap (λ k. highest_first r (take k xs)) (sym back) ∙ group_is r xs left n inside
+      ∙ omega only (ap (λ it. highest_first r (take left xs) * it) whole, is) in
+    let made = known.push.ensures.value in
+    let longer : weight (length known.borrow-push.new) ≡ w * 2 ^ 64 =
+      ap weight (ap length made ∙ length-append digits [ digit ]) ∙ weight-suc (length digits) in
+    (omega only (within, back),
+      subst AreDigits (sym made) (digits_append fit (digits_one known.few.range)),
+      ap (λ k. value known.borrow-push.new + highest_first r (take left xs) * k) longer
+        ∙ ap (λ it. it + highest_first r (take left xs) * (w * 2 ^ 64))
+            (ap value made ∙ value-append digits [ digit ] ∙ ap (λ it. value digits + it * w) (value-one digit))
+        ∙ omega only (so_far, ap (λ it. it * w) cut))
+
+pub radix-of_groups-few-2-requires : needs.radix-of_groups-few-2-requires-goal
+radix-of_groups-few-2-requires known =
+    let (below, two, more, whole) = known.requires in
+    let r = known.args.radix in
+    let left = known.loop-left.left in
+    let xs = known.args.text.now in
+    let long : length (take left xs) ≤ known.args.power = omega only (length-take left xs, known.loop-left-test.is) in
+    subst (λ it. AllBelow r it × (2 ≤ r) × (r ^ length it ≤ 2 ^ 64)) (sym known.index-2.ensures.value)
+      (below-take r left below, two,
+        omega only (pow-le-pow_right {n = r} (omega only (two)) {i = length (take left xs)} {j = known.args.power} long,
+            whole))
+
+pub radix-of_groups-returns : needs.radix-of_groups-returns-goal
+radix-of_groups-returns known =
+    let (_, fit, so_far) = known.loop-left.invariant in
+    let digits = known.loop-left.digits in
+    let made = known.push-2.ensures.value in
+    let is = known.few-2.ensures.value.0 ∙ ap (highest_first known.args.radix) known.index-2.ensures.value in
+    (subst AreDigits (sym made) (digits_append fit (digits_one known.few-2.range)),
+      ap value made ∙ value-append digits [ known.few-2.result ]
+        ∙ ap (λ it. value digits + it * weight (length digits)) (value-one known.few-2.result ∙ is) ∙ so_far)
+
+times : {p : ℕ} (q : ℕ) → 0 < p → q * p % p ≡ 0
+times {p} q more = ap (λ it. it % p) {y = 0 + q * p} (omega only) ∙ rest_of q 0 more
+
+-- What is left is a whole number of groups.
+one_group_less : {n p : ℕ} → 0 < p → n % p ≡ 0 → 0 < n → (p ≤ n) × ((n - p) % p ≡ 0)
+one_group_less {n} {p} more whole some_left =
+    let k = n / p in
+    let is : k * p ≡ n = omega only (div-add-mod n p, whole) in
+    let one : 0 < k = positive k is in
+    let least : 1 * p ≤ k * p = mul-le-mul_right p one in
+    (omega only (least, is),
+      ap (λ it. it % p) {y = (k - 1) * p} (omega only (is, split k one)) ∙ times (k - 1) more)
+  where
+    positive : (k : ℕ) → k * p ≡ n → 0 < k
+    positive zero is = absurd (omega only (is, some_left))
+    positive (suc _) _ = omega only
+    split : (k : ℕ) → 0 < k → k * p ≡ (k - 1) * p + p
+    split zero nothing = absurd (omega only (nothing))
+    split (suc k) _ = suc-mul k p ∙ ap (λ it. it * p + p) {x = k} {y = suc k - 1} (omega only)
+
+pub radix-of_scaled-vec!few-requires : needs.radix-of_scaled-vec!few-requires-goal
+radix-of_scaled-vec!few-requires known =
+    let (below, two, more, whole) = known.requires in
+    let r = known.args.radix in
+    let xs = known.args.text.now in
+    let done = known.done.result in
+    let long : length (take done xs) ≤ known.args.power =
+      omega only (length-take done xs, known.done.is, mod-lt known.len.result more) in
+    subst (λ it. AllBelow r it × (2 ≤ r) × (r ^ length it ≤ 2 ^ 64)) (sym known.vec!index.ensures.value)
+      (below-take r done below, two,
+        omega only (pow-le-pow_right {n = r} (omega only (two)) {i = length (take done xs)} {j = known.args.power} long,
+          whole, known.ranges.scale))
+
+pub radix-of_scaled-loop-done-init : needs.radix-of_scaled-loop-done-init-goal
+radix-of_scaled-loop-done-init known =
+    let (below, two, more, whole) = known.requires in
+    let r = known.args.radix in
+    let p = known.args.power in
+    let xs = known.args.text.now in
+    let n = length xs in
+    let rest : known.done.result ≡ n % p = known.done.is ∙ ap (λ it. it % p) known.len.ensures.value in
+    let made = known.vec!from_array-digits.ensures.value in
+    let sum = div-add-mod n p in
+    (omega only (rest, sum),
+      ap (λ it. it % p) {y = n / p * p} (omega only (rest, sum)) ∙ times (n / p) more,
+      subst AreDigits (sym made) (digits_one known.vec!few.range),
+      ap value made ∙ value-one known.vec!few.result ∙ known.vec!few.ensures.value.0
+        ∙ ap (highest_first r) known.vec!index.ensures.value)
+
+pub radix-of_scaled-few-requires : needs.radix-of_scaled-few-requires-goal
+radix-of_scaled-few-requires known =
+    let (below, two, more, whole) = known.requires in
+    let r = known.args.radix in
+    let p = known.args.power in
+    let xs = known.args.text.now in
+    let done = known.loop-done.done in
+    let (_, groups, _, _) = known.loop-done.invariant in
+    let next = one_group_less more groups (omega only (known.loop-done-test.is, known.len-2.ensures.value)) in
+    let inside : done + p ≤ length xs = omega only (next.0, known.loop-done-test.is, known.len-2.ensures.value) in
+    subst (λ it. AllBelow r it × (2 ≤ r) × (r ^ length it ≤ 2 ^ 64)) (sym known.index.ensures.value)
+      (group_below done p below, two,
+        omega only (ap (λ k. r ^ k) (group xs done p inside).0, whole, known.ranges.scale))
+
+pub radix-of_scaled-loop-done-preserved : needs.radix-of_scaled-loop-done-preserved-goal
+radix-of_scaled-loop-done-preserved known =
+    let (below, two, more, whole) = known.requires in
+    let r = known.args.radix in
+    let p = known.args.power in
+    let xs = known.args.text.now in
+    let done = known.loop-done.done in
+    let (_, groups, _, so_far) = known.loop-done.invariant in
+    let next = one_group_less more groups (omega only (known.loop-done-test.is, known.len-2.ensures.value)) in
+    let inside : done + p ≤ length xs = omega only (next.0, known.loop-done-test.is, known.len-2.ensures.value) in
+    let is = known.few.ensures.value.0 ∙ ap (highest_first r) known.index.ensures.value in
+    rw known.done-2.is (inside,
+      ap (λ it. it % p) {y = length xs - done - p} (omega only) ∙ next.1,
+      known.multiply_add.ensures.are_digits,
+      known.multiply_add.ensures.unnamed-2
+        ∙ omega only (ap (λ it. it * known.args.scale) so_far, is,
+            ap (λ it. highest_first r (take done xs) * it) whole, group_is r xs done p inside))
+
+pub radix-of_scaled-returns : needs.radix-of_scaled-returns-goal
+radix-of_scaled-returns known =
+    let xs = known.args.text.now in
+    let (_, _, fit, so_far) = known.loop-done.invariant in
+    (fit, so_far
+      ∙ ap (highest_first known.args.radix)
+          (take_of_length-le xs (omega only (known.loop-done-test.is, known.len-2.ensures.value))))
+
+-- ---- Groups of digits are written
+
+pub radix-push_digits-loop-i-preserved : needs.radix-push_digits-loop-i-preserved-goal
+radix-push_digits-loop-i-preserved known =
+    let (two, most, _, _) = known.requires in
+    let r = known.args.radix in
+    let i = known.loop-i.i in
+    let left = known.loop-i.left in
+    let made = known.loop-i.made in
+    let (_, below, long, small, so_far) = known.loop-i.invariant in
+    let is = known.push.ensures.value in
+    let digit = left % r in
+    let w = r ^ length made in
+    let more : 0 < r = omega only (two) in
+    let longer : length known.borrow-push.new ≡ suc (length made) = ap length is ∙ length-append made [ digit ]
+        ∙ omega only in
+    let next : left < r ^ (known.args.power - (i + 1)) * r =
+      subst (λ it. left < it)
+        (ap (λ n. r ^ n) {y = suc (known.args.power - (i + 1))} (omega only (known.loop-i-test.is))
+          ∙ pow-suc r (known.args.power - (i + 1)))
+        small in
+    rw (known.i.is, known.left.is) (omega only (known.loop-i-test.is),
+      subst (AllBelow r) (sym is) (below-append r below (below-one r (mod-lt left more))),
+      longer ∙ omega only (long),
+      (div-lt_iff_lt-mul more).1 next,
+      ap (λ it. it + left / r * r ^ length known.borrow-push.new) (ap (lowest_first r) is ∙ lowest-last r made digit)
+        ∙ omega only (so_far, ap (λ it. left / r * it) (ap (λ n. r ^ n) longer ∙ pow-suc r (length made)),
+            ap (λ it. it * w) (div-add-mod left r)))
+
+pub radix-push_digits-returns-clause-unnamed-2 : needs.radix-push_digits-returns-clause-unnamed-2-goal
+radix-push_digits-returns-clause-unnamed-2 known =
+    let r = known.args.radix in
+    let (within, _, _, small, so_far) = known.loop-i.invariant in
+    let none : known.loop-i.left ≡ 0 =
+      omega only (subst (λ n. known.loop-i.left < r ^ n) {y = 0} (omega only (known.loop-i-test.is)) small,
+          pow-zero r) in
+    ap (lowest_first r) known.end-made
+    ∙ omega only (so_far, ap (λ it. it * r ^ length known.loop-i.made) none)
+
+pub radix-to_groups-loop-i-init : needs.radix-to_groups-loop-i-init-goal
+radix-to_groups-loop-i-init known =
+    let r = known.args.radix in
+    subst (λ it. 0 ≤ known.most.result × AllBelow r it × (length it ≡ known.args.power * 0)
+        × (lowest_first r it ≡ value_below known.args.digits.now 0)) (sym known.new-made.ensures.value)
+      (omega only, (λ i no_room. absurd (omega only (no_room))), omega only,
+        sym (value_below-zero known.args.digits.now))
+
+-- Where the next group stands.
+place_of : {r power : ℕ} (n i : ℕ) → r ^ power ≡ 2 ^ 64 → n ≡ power * i → r ^ n ≡ weight i
+place_of {r} {power} n i whole long =
+    ap (λ n. r ^ n) long ∙ pow_groups r power i ∙ ap (λ it. it ^ i) whole ∙ sym (weight_def i)
+
+pub radix-to_groups-loop-i-preserved : needs.radix-to_groups-loop-i-preserved-goal
+radix-to_groups-loop-i-preserved known =
+    let (_, _, whole) = known.requires.radix in
+    let r = known.args.radix in
+    let i = known.loop-i.i in
+    let xs = known.args.digits.now in
+    let (_, below, long, so_far) = known.loop-i.invariant in
+    let (_, is) = found xs known.element-digits.is in
+    let made = known.push_group.ensures in
+    rw known.i.is (omega only (known.loop-i-test.is),
+      made.keeps.0,
+      omega only (made.keeps.1, long),
+      made.unnamed-2
+        ∙ omega only (so_far,
+          ap (λ it. known.element-digits.value * it) (place_of (length known.loop-i.made) i whole long),
+            ap (λ it. it * weight i) is, value_below-suc xs i))
+
+top_of : {xs : List ℕ} {n top : ℕ} → IsTrimmed xs → n ≡ length xs - 1 → get_elem? xs n ≡ some top
+    → (0 < top) × (value xs ≡ value_below xs n + top * weight n)
+top_of {xs} {n} {top} trimmed last is =
+    let (inside, here) = found xs is in
+    (subst (λ it. 0 < it) (ap (λ i. get_or xs i 0) (sym last) ∙ here) (trimmed (omega only (inside))),
+      ap (value_below xs) {y = n + 1} (omega only (last, inside)) ∙ value_below-suc xs n
+        ∙ ap (λ it. value_below xs n + it * weight n) here)
+
+pub radix-to_groups-returns : needs.radix-to_groups-returns-goal
+radix-to_groups-returns known =
+    let most = known.most.is ∙ ap (λ n. n - 1) known.count.ensures.value in
+    (known.loop-i.invariant.1, (top_of known.requires.unnamed-1.1 most known.element-digits.is).0)
+
+pub radix-to_groups-returns-clause-unnamed-2 : needs.radix-to_groups-returns-clause-unnamed-2-goal
+radix-to_groups-returns-clause-unnamed-2 known =
+    let (_, _, whole) = known.requires.radix in
+    let xs = known.args.digits.now in
+    let most = known.most.is ∙ ap (λ n. n - 1) known.count.ensures.value in
+    let (within, _, long, so_far) = known.loop-i.invariant in
+    let end : known.loop-i.i ≡ known.most.result = omega only (within, known.loop-i-test.is) in
+    let place = place_of (length known.loop-i.made) known.loop-i.i whole long ∙ ap weight end in
+    omega only (so_far ∙ ap (value_below xs) end, ap (λ it. known.element-digits.value * it) place,
+      (top_of known.requires.unnamed-1.1 most known.element-digits.is).1)
+
+-- ---- Division, one group at a time
+
+-- Before the first division nothing is made.
+nothing_made : (r : ℕ) (digits : List ℕ) {left made : List ℕ} → made ≡ [] → left ≡ digits
+    → AreDigits digits × IsTrimmed digits × (0 < length digits)
+    → AllBelow r made × (AreDigits left × IsTrimmed left × (0 < length left))
+      × (lowest_first r made + value left * r ^ length made ≡ value digits)
+nothing_made r digits empty same is =
+    subst (λ left. AllBelow r _ × (AreDigits left × IsTrimmed left × (0 < length left))
+        × (lowest_first r _ + value left * r ^ length _ ≡ value digits))
+      (sym same)
+      (subst (λ made. AllBelow r made × (AreDigits digits × IsTrimmed digits × (0 < length digits))
+          × (lowest_first r made + value digits * r ^ length made ≡ value digits))
+        (sym empty)
+        ((λ i no_room. absurd (omega only (no_room))), is, omega only (ap (λ it. value digits * it) (pow-zero r))))
+
+-- The digits of the top are added, and nothing is left.
+all_made : {r n : ℕ} {made new digits left : List ℕ}
+    → AllBelow r new × IsTrimmed new → lowest_first r new ≡ lowest_first r made + n * r ^ length made
+    → value left ≡ n → lowest_first r made + value left * r ^ length made ≡ value digits
+    → AllBelow r new × IsTrimmed new × (lowest_first r new ≡ value digits)
+all_made {r} {made = made} (below, trimmed) added is so_far =
+    (below, trimmed, omega only (added, so_far, ap (λ it. it * r ^ length made) is))
+
+is_nothing : (r : ℕ) {digits made : List ℕ} → made ≡ [] → length digits ≡ 0
+    → AllBelow r made × IsTrimmed made × (lowest_first r made ≡ value digits)
+is_nothing r {digits} is_new empty =
+    subst (λ it. AllBelow r it × IsTrimmed it × (lowest_first r it ≡ value digits)) (sym is_new)
+      ((λ i no_room. absurd (omega only (no_room))), (λ no_room. absurd (omega only (no_room))),
+        sym (value_none digits empty))
+
+pub radix-one_digit-returns : needs.radix-one_digit-returns-goal
+radix-one_digit-returns known =
+    let r = known.args.radix in
+    let digits = known.args.digits.now in
+    let (trimmed, few, _, _) = known.requires in
+    let empty_is = known.is_empty.ensures.value in
+    elim known.if-not-is_empty.branch [
+      inl way ↦
+        let single : length digits ≡ 1 = grind only (way.if-not-is_empty.is, empty_is, few) in
+        let added = way.push_last.ensures.unnamed-2 in
+        let start : lowest_first r known.new-made.result + value digits * r ^ length known.new-made.result
+            ≡ value digits =
+          subst (λ made. lowest_first r made + value digits * r ^ length made ≡ value digits)
+            (sym known.new-made.ensures.value) (omega only (ap (λ it. value digits * it) (pow-zero r))) in
+        subst (λ made. AllBelow r made × IsTrimmed made × (lowest_first r made ≡ value digits)) (sym way.made-is)
+          (all_made {left = digits} way.push_last.ensures.value added
+            (value_single digits single (found digits way.element-digits.is).1) start)
+    | inr way ↦
+        is_nothing r (way.made-is ∙ known.new-made.ensures.value)
+          ((eqb-eq-true_iff (length digits) 0).0 (sym empty_is ∙ way.if-not-is_empty.is))
+    ]
+
+pub radix-to_scaled-loop-left-init : needs.radix-to_scaled-loop-left-init-goal
+radix-to_scaled-loop-left-init known =
+    nothing_made known.args.radix known.args.digits.now known.new-made.ensures.value
+        (copied known.to_vec-left.ensures.value)
+      (known.requires.unnamed-1.0, known.requires.unnamed-1.1,
+        omega only (known.if-len-le1.is, known.len.ensures.value))
+
+some_digits : (xs : List ℕ) → 0 < value xs → 0 < length xs
+some_digits [] no_value = absurd (omega only (no_value, value-nil))
+some_digits (_ ∷ _) _ = omega only
+
+large_scale : {r p s : ℕ} → 2 ≤ r → 0 < p → r ^ p ≡ s → 2 ≤ s
+large_scale {r} {p} {s} two more is =
+    let first = pow-le-pow_right {n = r} (omega only (two)) {i = 1} {j = p} more in
+    omega only (first, is, two, pow-suc r 0, ap (λ it. it * r) (pow-zero r))
+
+pub radix-to_scaled-new-by-requires :
+    needs.radix-to_scaled-new-by-requires-goal
+radix-to_scaled-new-by-requires known =
+    let (two, _, more, is) = known.requires.radix in
+    omega only (large_scale two more is)
+
+pub radix-to_scaled-divide_by-rest-requires-clause-unnamed-2 :
+    needs.radix-to_scaled-divide_by-rest-requires-clause-unnamed-2-goal
+radix-to_scaled-divide_by-rest-requires-clause-unnamed-2 known =
+    let (two, _, more, is) = known.requires.radix in
+    omega only (large_scale two more is, known.new-by.ensures.value)
+
+pub radix-to_scaled-push_group-requires : needs.radix-to_scaled-push_group-requires-goal
+radix-to_scaled-push_group-requires known =
+    let (two, most, more, is) = known.requires.radix in
+    let small = mod-lt (value known.deref_mut.result.old) {m = known.args.scale}
+        (omega only (large_scale two more is)) in
+    (two, most,
+      omega only (known.divide_by-rest.ensures.rest
+          ∙ ap (λ it. value known.deref_mut.result.old % it) known.new-by.ensures.value, small, is),
+            known.loop-left.invariant.0)
+
+-- One division: what is left is smaller, but not 0.
+mod _ {left : List ℕ} {s : ℕ} (trimmed : IsTrimmed left) (two : 2 ≤ s) (fits : s < 2 ^ 64)
+    (longer : 1 < length left) where
+  big : 2 ^ 64 ≤ value left
+  big =
+      omega only (weight_mono {i = 1} {j = length left - 1} (omega only (longer)), weight-one,
+        top_weighs left (length left - 1) (omega only (longer)) (trimmed (omega only (longer))))
+
+  some_left : 0 < value left / s
+  some_left =
+      let whole = div-add-mod (value left) s in
+      let rest = mod-lt (value left) {m = s} (omega only (two)) in
+      go (value left / s) (omega only (whole)) rest
+    where
+      go : (q : ℕ) → q * s + value left % s ≡ value left → value left % s < s → 0 < q
+      go zero is small = absurd (omega only (is, small, big, fits))
+      go (suc _) _ _ = omega only
+
+  smaller : value left / s < value left
+  smaller =
+      let whole = div-add-mod (value left) s in
+      omega only (whole, mul-le-mul_left (value left / s) two, some_left)
+
+pub radix-to_scaled-loop-left-preserved : needs.radix-to_scaled-loop-left-preserved-goal
+radix-to_scaled-loop-left-preserved known =
+    let (two, most, more, is) = known.requires.radix in
+    let (_, (fit, trimmed, _), so_far) = known.loop-left.invariant in
+    let r = known.args.radix in
+    let s = known.args.scale in
+    let left = known.loop-left.left in
+    let v = value left in
+    let made = known.loop-left.made in
+    let before = ap value known.deref_mut.ensures.before in
+    let (new_fit, new_trimmed, new_is) = known.trim.ensures.value in
+    let quotient : value known.borrow-trim.new ≡ v / s =
+      new_is ∙ ap value (sym known.deref_mut.ensures.after) ∙ known.divide_by-rest.ensures.unnamed-2
+      ∙ ap (λ it. value known.deref_mut.result.old / it) known.new-by.ensures.value
+      ∙ ap (λ it. it / s) before in
+    let rest : known.divide_by-rest.result ≡ v % s =
+      known.divide_by-rest.ensures.rest
+      ∙ ap (λ it. value known.deref_mut.result.old % it) known.new-by.ensures.value ∙ ap (λ it. it % s) before in
+    let positive : 0 < value known.borrow-trim.new =
+      subst (λ it. 0 < it) (sym quotient)
+        (some_left trimmed (large_scale two more is) known.ranges.scale
+          (omega only (known.loop-left-test.is, known.len-2.ensures.value))) in
+    let group = known.push_group.ensures in
+    let w = r ^ length made in
+    let place : r ^ length known.borrow-push_group.new ≡ w * s =
+      ap (λ n. r ^ n) group.keeps.1 ∙ pow-add r (length made) known.args.power ∙ ap (λ it. w * it) is in
+    (group.keeps.0, (new_fit, new_trimmed, some_digits known.borrow-trim.new positive),
+      ap (λ it. it + value known.borrow-trim.new * r ^ length known.borrow-push_group.new) group.unnamed-2
+        ∙ omega only (so_far, ap (λ it. it * w) rest, ap (λ it. value known.borrow-trim.new * it) place,
+            ap (λ it. it * (w * s)) quotient, ap (λ it. it * w) (div-add-mod v s)))
+
+pub radix-to_scaled-loop-left-smaller : needs.radix-to_scaled-loop-left-smaller-goal
+radix-to_scaled-loop-left-smaller known =
+    let (two, _, more, is) = known.requires.radix in
+    let (_, (_, trimmed, _), _) = known.loop-left.invariant in
+    let quotient = known.trim.ensures.value.2 ∙ ap value (sym known.deref_mut.ensures.after)
+      ∙ known.divide_by-rest.ensures.unnamed-2
+      ∙ ap (λ it. value known.deref_mut.result.old / it) known.new-by.ensures.value
+      ∙ ap (λ it. it / known.args.scale) (ap value known.deref_mut.ensures.before) in
+    omega only (quotient, smaller trimmed (large_scale two more is) known.ranges.scale
+      (omega only (known.loop-left-test.is, known.len-2.ensures.value)))
+
+pub radix-to_scaled-returns : needs.radix-to_scaled-returns-goal
+radix-to_scaled-returns known =
+    let (_, (_, _, some_digits), so_far) = known.loop-left.invariant in
+    let left = known.loop-left.left in
+    let single : length left ≡ 1 = omega only (some_digits, known.loop-left-test.is, known.len-2.ensures.value) in
+    let is = (found left (ap (λ xs. get_elem? xs 0) (sym known.deref.ensures.value) ∙ known.element-value.is)).1 in
+    all_made {left = left} known.push_last.ensures.value known.push_last.ensures.unnamed-2
+      (value_single left single is) so_far
+
+-- ---- Division by a large number
+
+pub radix-chunk_scale-loop-i-init : needs.radix-chunk_scale-loop-i-init-goal
+radix-chunk_scale-loop-i-init known =
+    subst (λ it. (0 ≤ 32) × AreDigits it
+        × (value it ≡ known.args.scale ^ 0)) (sym known.vec!from_array-made.ensures.value)
+      (omega only, digits_one (omega only), value-one 1 ∙ sym (pow-zero known.args.scale))
+
+pub radix-to_chunks-chunk_scale-divisor-requires : needs.radix-to_chunks-chunk_scale-divisor-requires-goal
+radix-to_chunks-chunk_scale-divisor-requires known =
+    let (two, _, more, _, is) = known.requires.radix in
+    large_scale two more is
+
+pub radix-to_chunks-loop-left-init : needs.radix-to_chunks-loop-left-init-goal
+radix-to_chunks-loop-left-init known =
+    nothing_made known.args.radix known.args.digits.now known.new-made.ensures.value
+        (copied known.to_vec-left.ensures.value)
+      known.requires.unnamed-1
+
+-- The divisor is `s^32`.
+mod _ {r p s : ℕ} (two : 2 ≤ r) (more : 0 < p) (is : r ^ p ≡ s) (fits : s < 2 ^ 64) where
+  chunk_is : r ^ (p * 32) ≡ s ^ 32
+  chunk_is = pow_groups r p 32 ∙ ap (λ it. it ^ 32) is
+
+  chunk_large : 2 ≤ s ^ 32
+  chunk_large = omega only (pow-le-pow_left (large_scale two more is) 32)
+
+  chunk_fits : s ^ 32 ≤ weight 32
+  chunk_fits = omega only (pow-le-pow_left {n = s} {m = 2 ^ 64} (le_of_lt fits) 32, weight_def 32)
+
+  chunk_short : (chunk : List ℕ) (v : ℕ) → IsTrimmed chunk → lowest_first r chunk ≡ v % s ^ 32 → length chunk ≤ p * 32
+  chunk_short chunk v trimmed small =
+      few_digits r (omega only (two)) chunk (p * 32) trimmed
+        (omega only (small, chunk_is, mod-lt v {m = s ^ 32} (omega only (chunk_large))))
+
+  -- What is left has more digits, so the quotient isn't 0.
+  mod _ {left : List ℕ} (trimmed : IsTrimmed left) (longer : 64 < length left) where
+    chunk_below : s ^ 32 ≤ value left
+    chunk_below =
+        omega only (weight_mono {i = 32} {j = length left - 1} (omega only (longer)), chunk_fits,
+          top_weighs left (length left - 1) (omega only (longer)) (trimmed (omega only (longer))))
+
+    chunk_left : (0 < value left / s ^ 32) × (value left / s ^ 32 < value left)
+    chunk_left =
+        let large = chunk_large in
+        let first : 0 < value left / s ^ 32 =
+          (le-div_iff_mul-le {k = s ^ 32} {x = 1} {y = value left} (omega only (large))).1 (omega only (chunk_below)) in
+        (first,
+          omega only (div-add-mod (value left) (s ^ 32), mul-le-mul_left (value left / s ^ 32) large, first))
+
+pub radix-to_chunks-div_rem-quotient-requires-clause-unnamed-2 :
+    needs.radix-to_chunks-div_rem-quotient-requires-clause-unnamed-2-goal
+radix-to_chunks-div_rem-quotient-requires-clause-unnamed-2 known =
+    let (two, _, more, _, is) = known.requires.radix in
+    let (_, trimmed, value_is) = known.chunk_scale-divisor.ensures.value in
+    let large = chunk_large two more is known.ranges.scale in
+    subst (λ it. (0 < length it) × IsTrimmed it) (sym known.deref-2.ensures.value)
+      (some_digits _ (omega only (value_is, large)), trimmed)
+
+-- What one division gives.
+mod _ {left divisor : List ℕ} {s : ℕ} {a b : List ℕ} (is_left : a ≡ left) (is_divisor : b ≡ divisor)
+    (scale : value divisor ≡ s ^ 32) where
+  quotient_of : {quotient : List ℕ} → value quotient ≡ value a / value b → value quotient ≡ value left / s ^ 32
+  quotient_of is = is ∙ ap (λ it. value it / value b) is_left ∙ ap (λ it. value left / it) (ap value is_divisor ∙ scale)
+
+  rest_of_chunk : {rest : List ℕ} → value rest ≡ value a % value b → value rest ≡ value left % s ^ 32
+  rest_of_chunk is = is ∙ ap (λ it. value it % value b) is_left ∙ ap (λ it. value left % it) (ap value is_divisor
+      ∙ scale)
+
+pub radix-to_chunks-push_chunk-requires : needs.radix-to_chunks-push_chunk-requires-goal
+radix-to_chunks-push_chunk-requires known =
+    let (two, _, more, _, is) = known.requires.radix in
+    let (_, trimmed, chunk) = known.to_scaled.ensures.value in
+    let rest =
+        rest_of_chunk known.deref.ensures.value known.deref-2.ensures.value known.chunk_scale-divisor.ensures.value.2
+      known.div_rem-quotient.ensures.rest.2 in
+    subst (λ it. length it ≤ known.args.power * 32) (sym known.deref-4.ensures.value)
+      (chunk_short two more is known.ranges.scale known.to_scaled.result (value known.loop-left.left) trimmed
+        (chunk ∙ ap value known.deref-3.ensures.value ∙ rest))
+
+-- The chunk and its zeros.
+chunk_added : (r n : ℕ) (made chunk : List ℕ) {new : List ℕ} → 0 < r → length chunk ≤ n
+    → new ≡ made ++ chunk ++ replicate (n - length chunk) 0
+    → (length new ≡ length made + n)
+        × (lowest_first r new ≡ lowest_first r made + lowest_first r chunk * r ^ length made)
+      × (AllBelow r made → AllBelow r chunk → AllBelow r new)
+chunk_added r n made chunk more fits joined =
+    let zeros = replicate (n - length chunk) 0 in
+    let is = joined ∙ append_assoc made chunk zeros in
+    (ap length is ∙ omega only (length-append made (chunk ++ zeros), length-append chunk zeros,
+        length-replicate {A = ℕ} (n - length chunk) 0, fits),
+      ap (lowest_first r) is ∙ lowest-append r made (chunk ++ zeros)
+        ∙ ap (λ it. lowest_first r made + it * r ^ length made)
+          (lowest-append r chunk zeros
+            ∙ ap (λ it. lowest_first r chunk + it * r ^ length chunk) (lowest-padding r (n - length chunk))
+            ∙ omega only),
+      λ first second.
+        subst (AllBelow r) (sym is)
+            (below-append r first (below-append r second (below-zeros r more (n - length chunk)))))
+
+pub radix-to_chunks-loop-left-preserved : needs.radix-to_chunks-loop-left-preserved-goal
+radix-to_chunks-loop-left-preserved known =
+    let (two, _, more, _, is) = known.requires.radix in
+    let (below, (_, trimmed, _), so_far) = known.loop-left.invariant in
+    let r = known.args.radix in
+    let power = known.args.power in
+    let big = known.args.scale ^ 32 in
+    let made = known.loop-left.made in
+    let v = value known.loop-left.left in
+    let quotient = known.div_rem-quotient.result.0 in
+    let (fit, new_trimmed, divided) = known.div_rem-quotient.ensures.quotient in
+    let scale = known.chunk_scale-divisor.ensures.value.2 in
+    let quotient_is_div = quotient_of known.deref.ensures.value known.deref-2.ensures.value scale divided in
+    let rest =
+        rest_of_chunk known.deref.ensures.value known.deref-2.ensures.value scale
+          known.div_rem-quotient.ensures.rest.2 in
+    let (positive, _) = chunk_left two more is known.ranges.scale trimmed
+      (omega only (known.loop-left-test.is, known.len.ensures.value)) in
+    let (chunk_below_r, chunk_trimmed, chunk) = known.to_scaled.ensures.value in
+    let same = known.deref-4.ensures.value in
+    let chunk_value = chunk ∙ ap value known.deref-3.ensures.value ∙ rest in
+    let fits = subst (λ it. length it ≤ power * 32) (sym same)
+      (chunk_short two more is known.ranges.scale known.to_scaled.result v chunk_trimmed chunk_value) in
+    let (long, value_is, below_all) = chunk_added r (power * 32) made known.deref-4.result.now (omega only (two)) fits
+      known.push_chunk.ensures.value in
+    let w = r ^ length made in
+    let place : r ^ length known.borrow-push_chunk.new ≡ w * big =
+      ap (λ n. r ^ n) long ∙ pow-add r (length made) (power * 32)
+          ∙ ap (λ it. w * it) (chunk_is two more is known.ranges.scale)
+    in
+    (below_all below (subst (AllBelow r) (sym same) chunk_below_r),
+      (fit, new_trimmed, some_digits quotient (subst (λ it. 0 < it) (sym quotient_is_div) positive)),
+      omega only (so_far, value_is,
+        ap (λ it. it * w) (ap (lowest_first r) same ∙ chunk_value),
+        ap (λ it. value quotient * it) place, ap (λ it. it * (w * big)) quotient_is_div,
+            ap (λ it. it * w) (div-add-mod v big)))
+
+pub radix-to_chunks-loop-left-smaller : needs.radix-to_chunks-loop-left-smaller-goal
+radix-to_chunks-loop-left-smaller known =
+    let (two, _, more, _, is) = known.requires.radix in
+    let (_, (_, trimmed, _), _) = known.loop-left.invariant in
+    let quotient =
+        quotient_of known.deref.ensures.value known.deref-2.ensures.value known.chunk_scale-divisor.ensures.value.2
+      known.div_rem-quotient.ensures.quotient.2 in
+    let (_, smaller_is) = chunk_left two more is known.ranges.scale trimmed
+      (omega only (known.loop-left-test.is, known.len.ensures.value)) in
+    omega only (quotient, smaller_is)
+
+pub radix-to_chunks-returns : needs.radix-to_chunks-returns-goal
+radix-to_chunks-returns known =
+    let (two, _, _, _, _) = known.requires.radix in
+    let (below, (_, left_trimmed, left_digits), so_far) = known.loop-left.invariant in
+    let r = known.args.radix in
+    let made = known.loop-left.made in
+    let last = known.to_scaled-2.result in
+    let (last_below, last_trimmed, last_is) = known.to_scaled-2.ensures.value in
+    let is : known.borrow-extend_from_slice.new ≡ made ++ last =
+      appended_to known.extend_from_slice.ensures.value ∙ ap (λ it. made ++ it) known.deref-6.ensures.value in
+    let positive : 0 < value known.loop-left.left =
+      omega only (weight_pos (length known.loop-left.left - 1),
+        top_weighs known.loop-left.left (length known.loop-left.left - 1) (omega only (left_digits))
+            (left_trimmed left_digits)) in
+    let value_is : lowest_first r last ≡ value known.loop-left.left = last_is ∙ ap value known.deref-5.ensures.value in
+    (subst (AllBelow r) (sym is) (below-append r below last_below),
+      subst IsTrimmed (sym is)
+          (trimmed-join made last (some_places {r = r} last (omega only (value_is, positive))) last_trimmed),
+      ap (lowest_first r) is ∙ lowest-append r made last
+          ∙ ap (λ it. lowest_first r made + it * r ^ length made) value_is ∙ so_far)
+  where
+    some_places : {r : ℕ} (xs : List ℕ) → 0 < lowest_first r xs → 0 < length xs
+    some_places [] no_value = absurd (omega only (no_value))
+    some_places (_ ∷ _) _ = omega only
+
+-- ---- The last digits
+
+pub radix-push_rest-loop-last-preserved : needs.radix-push_rest-loop-last-preserved-goal
+radix-push_rest-loop-last-preserved known =
+    let (two, _, _, _) = known.requires in
+    let r = known.args.radix in
+    let made = known.loop-last.made in
+    let last = known.loop-last.last in
+    let (below, _, so_far) = known.loop-last.invariant in
+    let is = known.push.ensures.value in
+    let more : 0 < r = omega only (two) in
+    let whole = div-add-mod last r in
+    let longer : length known.borrow-push.new ≡ suc (length made) =
+      ap length is ∙ length-append made [ last % r ] ∙ omega only in
+    rw known.last.is
+      (subst (AllBelow r) (sym is) (below-append r below (below-one r (mod-lt last more))),
+        (λ nothing. subst IsTrimmed (sym is)
+          (trimmed-append made (omega only (whole, ap (λ it. it * r) nothing, known.loop-last-test.is)))),
+        ap (λ it. it + last / r * r ^ length known.borrow-push.new) (ap (lowest_first r) is
+            ∙ lowest-last r made (last % r))
+          ∙ omega only (so_far, ap (λ it. last / r * it) (ap (λ n. r ^ n) longer ∙ pow-suc r (length made)),
+              ap (λ it. it * r ^ length made) whole))

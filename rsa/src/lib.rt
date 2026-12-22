@@ -1,0 +1,60 @@
+// Copyright 2026 The rsa-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! RSA signatures of RFC 8017, PKCS#1 v1.5 and PSS, with the interface of the Rust crate `rsa`: keys from their
+//! numbers, verifying, and signing with a given salt.
+//!
+//! A clause sees a `BoxedUint` as the number that it writes, a public key as the triple of `n`, `e` and the width of
+//! `n` in bits, and a private key as `n`, `e`, `d` and that width. Nothing here takes the same time for every value,
+//! so a private key isn't safe from someone who can measure the time of a signature.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod boxed;
+mod hash;
+mod key;
+mod mgf;
+mod pkcs1v15;
+mod pss;
+
+pub use boxed::BoxedUint;
+pub use hash::Hash;
+pub use key::{PrivateKey, PublicKey};
+pub use pkcs1v15::Pkcs1v15Sign;
+pub use pss::Pss;
+
+/// What can go wrong. The Rust crate has more kinds, for what this port doesn't have.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Error {
+    /// The modulus is even, or isn't the product of the primes, or the exponent isn't below it.
+    InvalidModulus,
+    /// `e` is even, or `d` isn't an inverse of `e`, or isn't below `n`.
+    InvalidExponent,
+    /// A prime is below 2, comes twice, is even, or is too large.
+    InvalidPrime,
+    /// There is a single prime.
+    NprimesTooSmall,
+    /// `e` is below 2.
+    PublicExponentTooSmall,
+    /// `e` is above 2^33 - 1.
+    PublicExponentTooLarge,
+    /// The modulus has more bits than allowed.
+    ModulusTooLarge,
+    /// The modulus has fewer bits than allowed.
+    ModulusTooSmall,
+    /// The range of sizes is empty.
+    InvalidArguments,
+    /// The digest doesn't have the length of the hash.
+    InputNotHashed,
+    /// The digest and its prefix don't fit into the modulus.
+    MessageTooLong,
+    /// The number to sign isn't below the modulus.
+    Decryption,
+    /// The signature doesn't verify.
+    Verification,
+    /// The key is too small for the scheme, or the signature doesn't give back what was signed.
+    Internal,
+}
+
+pub type Result<T> = std::result::Result<T, Error>;

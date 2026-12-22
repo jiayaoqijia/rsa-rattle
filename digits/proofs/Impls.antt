@@ -1,0 +1,43 @@
+-- Copyright 2026 The num-bigint-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What is done to all bits of a number is done to its upper and its lower bits.
+from RattleGenerated.Prelude use ThisTarget
+mod impl_proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.digits.specs.Lemmas.Values use quotient_of, rest_of
+from native.Bits use
+    bit_and-div-two-pow, bit_and-mod-two-pow, bit_or-div-two-pow, bit_or-mod-two-pow, bit_xor-div-two-pow,
+    bit_xor-mod-two-pow
+from std.Path use ap, ◌∙◌, ◌≡◌
+
+splits : (join : ℕ → ℕ → ℕ)
+    → ((k a b : ℕ) → join a b / 2 ^ k ≡ join (a / 2 ^ k) (b / 2 ^ k))
+    → ((k a b : ℕ) → join a b % 2 ^ k ≡ join (a % 2 ^ k) (b % 2 ^ k))
+    → (k x y above_x above_y : ℕ)
+    → x < 2 ^ k
+    → y < 2 ^ k
+    → join (x + above_x * 2 ^ k) (y + above_y * 2 ^ k) ≡ join x y + join above_x above_y * 2 ^ k
+splits join upper lower k x y above_x above_y x_fits y_fits =
+    let a = x + above_x * 2 ^ k in
+    let b = y + above_y * 2 ^ k in
+    let up : join a b / 2 ^ k ≡ join above_x above_y =
+      upper k a b ∙ ap (λ it. join it (b / 2 ^ k)) (quotient_of above_x x x_fits)
+      ∙ ap (λ it. join above_x it) (quotient_of above_y y y_fits) in
+    let low : join a b % 2 ^ k ≡ join x y =
+      lower k a b ∙ ap (λ it. join it (b % 2 ^ k)) (rest_of above_x x x_fits)
+      ∙ ap (λ it. join x it) (rest_of above_y y y_fits) in
+    omega only (low, ap (λ it. it * 2 ^ k) up, x_fits)
+
+pub bits-impl-Join-for-Both-splits : (k x y above_x above_y : ℕ) → x < 2 ^ k → y < 2 ^ k
+    → bit_and (x + above_x * 2 ^ k) (y + above_y * 2 ^ k) ≡ bit_and x y + bit_and above_x above_y * 2 ^ k
+bits-impl-Join-for-Both-splits = splits bit_and bit_and-div-two-pow bit_and-mod-two-pow
+
+pub bits-impl-Join-for-Either-splits : (k x y above_x above_y : ℕ) → x < 2 ^ k → y < 2 ^ k
+    → bit_or (x + above_x * 2 ^ k) (y + above_y * 2 ^ k) ≡ bit_or x y + bit_or above_x above_y * 2 ^ k
+bits-impl-Join-for-Either-splits = splits bit_or bit_or-div-two-pow bit_or-mod-two-pow
+
+pub bits-impl-Join-for-OneOf-splits : (k x y above_x above_y : ℕ) → x < 2 ^ k → y < 2 ^ k
+    → bit_xor (x + above_x * 2 ^ k) (y + above_y * 2 ^ k) ≡ bit_xor x y + bit_xor above_x above_y * 2 ^ k
+bits-impl-Join-for-OneOf-splits = splits bit_xor bit_xor-div-two-pow bit_xor-mod-two-pow

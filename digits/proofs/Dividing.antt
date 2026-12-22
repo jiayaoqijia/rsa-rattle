@@ -1,0 +1,522 @@
+-- Copyright 2026 The num-bigint-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Division by one digit, and the steps of long division.
+from RattleGenerated.Prelude use ThisTarget
+mod Dividing {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.digits.crate.needs {𝓁} as needs
+from Rattle.digits.crate.proofs.Steps use down_done, down_step
+from Rattle.digits.specs use AreDigits, AreZeros, Keeps, value, value_below, weight
+from Rattle.digits.specs.Lemmas.Values use
+    rest_of, all_zeros, digits_drop, digits_set, digits_take, found, keeps_replaced, keeps_set, nothing_above,
+    value-set, value_below-suc, value_below-zero, value_fits, value_parts, value_replaced, value_single, weight-add,
+    weight-suc, weight-zero, zeros_replicate
+from native.Bool use ltb
+from native.List use drop, get_elem?, get_or, length, get_or-set_same, get_or-set-ne, length-set, set, take
+from native.Nat use le_of_lt, mul-le-mul_right, ne_of_gt
+from std.Bool use Bool, cond, false, not, true
+from std.List use List, [], ◌++◌
+from std.Logic use inl, inr
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- By one digit
+
+pub dividing-divide_by_digit-returns-then-len-eq1-clause-unnamed-2 :
+    needs.dividing-divide_by_digit-returns-then-len-eq1-clause-unnamed-2-goal
+dividing-divide_by_digit-returns-then-len-eq1-clause-unnamed-2 known =
+    let xs = known.args.digits.old in
+    let digit = known.element-digits.value in
+    let d = known.args.divisor in
+    let single : length xs ≡ 1 = sym known.len.ensures.value ∙ known.if-len-eq1.is in
+    ap value known.end-digits
+    ∙ value_single (set xs 0 (digit / d)) (length-set xs 0 (digit / d) ∙ single)
+        (get_or-set_same xs 0 (digit / d) 0 (omega only (single)))
+    ∙ sym (ap (λ it. it / d) (value_single xs single (found xs known.element-digits.is).1))
+
+pub dividing-divide_by_digit-returns-then-len-eq1-clause-rest :
+    needs.dividing-divide_by_digit-returns-then-len-eq1-clause-rest-goal
+dividing-divide_by_digit-returns-then-len-eq1-clause-rest known =
+    let xs = known.args.digits.old in
+    let single : length xs ≡ 1 = sym known.len.ensures.value ∙ known.if-len-eq1.is in
+    sym (ap (λ it. it % known.args.divisor) (value_single xs single (found xs known.element-digits.is).1))
+
+pub dividing-rest_by_digit-returns-then-len-eq1 : needs.dividing-rest_by_digit-returns-then-len-eq1-goal
+dividing-rest_by_digit-returns-then-len-eq1 known =
+    let xs = known.args.digits.now in
+    let single : length xs ≡ 1 = sym known.len.ensures.value ∙ known.if-len-eq1.is in
+    sym (ap (λ it. it % known.args.divisor) (value_single xs single (found xs known.element-digits.is).1))
+
+pub dividing-divide_by-loop-i-preserved : needs.dividing-divide_by-loop-i-preserved-goal
+dividing-divide_by-loop-i-preserved known =
+    let (keeps, within, _, so_far) = known.loop-i.invariant in
+    let now = known.loop-i.digits in
+    let i = known.i.result in
+    let two = known.divide-quotient in
+    let (inside, is) = found now known.element-digits.is in
+    let here : known.loop-i.i ≡ i + 1 = omega only (known.i.is, known.loop-i-test.is) in
+    (keeps_set keeps two.range-field-0, omega only (inside, length-set now i two.result.0), two.ensures.value.1,
+      down_step now i _ _ _ known.loop-i.rest known.args.divisor.now (value known.args.digits.old) inside is
+        two.ensures.value.0
+        (subst (λ k. value now * known.args.divisor.now + known.loop-i.rest * weight k + value_below now k
+            ≡ value known.args.digits.old + value_below now k * known.args.divisor.now) here so_far))
+
+divided : (known : needs.dividing-divide_by-known-7)
+    → (value known.loop-i.digits ≡ value known.args.digits.old / known.args.divisor.now)
+      × (known.loop-i.rest ≡ value known.args.digits.old % known.args.divisor.now)
+divided known =
+    let (_, _, fits, so_far) = known.loop-i.invariant in
+    let now = known.loop-i.digits in
+    let zero : known.loop-i.i ≡ 0 = omega only (known.loop-i-test.is) in
+    down_done now known.loop-i.rest known.args.divisor.now (value known.args.digits.old)
+      (subst (λ k. value now * known.args.divisor.now + known.loop-i.rest * weight k + value_below now k
+          ≡ value known.args.digits.old + value_below now k * known.args.divisor.now) zero so_far) fits
+
+pub dividing-divide_by-returns-clause-unnamed-2 : needs.dividing-divide_by-returns-clause-unnamed-2-goal
+dividing-divide_by-returns-clause-unnamed-2 known = ap value known.end-digits ∙ (divided known.before).0
+
+pub dividing-divide_by-returns-clause-rest : needs.dividing-divide_by-returns-clause-rest-goal
+dividing-divide_by-returns-clause-rest known = (divided known.before).1
+
+pub dividing-rest_by_digit-loop-i-init : needs.dividing-rest_by_digit-loop-i-init-goal
+dividing-rest_by_digit-loop-i-init known =
+    (omega only (known.len-i.ensures.value), omega only (known.requires.unnamed-2),
+      (0, ap (value_below known.args.digits.now) (sym known.len-i.ensures.value) ∙ omega only))
+
+pub dividing-rest_by_digit-loop-i-preserved : needs.dividing-rest_by_digit-loop-i-preserved-goal
+dividing-rest_by_digit-loop-i-preserved known =
+    let (within, _, (times, so_far)) = known.loop-i.invariant in
+    let xs = known.args.digits.now in
+    let i = known.i.result in
+    let two = known.divide-left in
+    let (inside, is) = found xs known.element-digits.is in
+    let here : known.loop-i.i ≡ i + 1 = omega only (known.i.is, known.loop-i-test.is) in
+    let r = known.loop-i.rest in
+    let d = known.args.divisor in
+    let same = known.new-by.ensures.value in
+    (omega only (inside), omega only (two.ensures.value.1, same),
+      (times * 2 ^ 64 + two.result.0,
+        subst (λ k. value xs ≡ (times * d + r) * weight k + value_below xs k) here so_far
+        ∙ omega only (ap (λ it. (times * d + r) * it) (weight-suc i), value_below-suc xs i,
+            ap (λ it. it * weight i) is,
+            ap (λ it. it * weight i) (ap (λ it. two.result.0 * it + two.result.1) (sym same) ∙ two.ensures.value.0))))
+
+pub dividing-rest_by_digit-returns : needs.dividing-rest_by_digit-returns-goal
+dividing-rest_by_digit-returns known =
+    let (_, small, (times, so_far)) = known.loop-i.invariant in
+    let xs = known.args.digits.now in
+    let r = known.loop-i.rest in
+    let d = known.args.divisor in
+    let zero : known.loop-i.i ≡ 0 = omega only (known.loop-i-test.is) in
+    let all : value xs ≡ r + times * d =
+      subst (λ k. value xs ≡ (times * d + r) * weight k + value_below xs k) zero so_far
+      ∙ omega only (ap (λ it. (times * d + r) * it) weight-zero, value_below-zero xs) in
+    sym (ap (λ it. it % d) all ∙ rest_of times r small)
+
+-- ---- The product with a guessed digit is taken away
+
+-- One digit: `low` is taken away, and `high` and what was borrowed go to the next one.
+take_step : (now : List ℕ) (i d x y low high carry left all taken : ℕ) (under : Bool)
+    → i < length now
+    → get_or now i 0 ≡ d
+    → low + high * 2 ^ 64 ≡ x * y + carry
+    → left + low ≡ d + cond under (2 ^ 64) 0
+    → value now + taken ≡ all + carry * weight i
+    → value (set now i left) + (taken + x * y * weight i) ≡ all + (high + cond under 1 0) * weight (i + 1)
+take_step now i d x y low high carry left all taken under inside is made less so_far =
+    let whole : value (set now i left) + d * weight i ≡ value now + left * weight i =
+      ap (λ it. value (set now i left) + it * weight i) (sym is) ∙ value-set now i left inside in
+    let made_here = ap (λ it. it * weight i) made in
+    rw (weight-suc i)
+      (go under (ap (λ it. it * weight i) less) whole made_here)
+  where
+    go : (under : Bool)
+        → (left + low) * weight i ≡ (d + cond under (2 ^ 64) 0) * weight i
+        → value (set now i left) + d * weight i ≡ value now + left * weight i
+        → (low + high * 2 ^ 64) * weight i ≡ (x * y + carry) * weight i
+        → value (set now i left) + (taken + x * y * weight i)
+          ≡ all + (high + cond under 1 0) * (weight i * 2 ^ 64)
+    go false a b c = omega only (so_far, a, b, c)
+    go true a b c = omega only (so_far, a, b, c)
+
+-- What `overflowing_sub` says.
+less_by : {d low left : ℕ} {under : Bool} → d < 2 ^ 64 → low < 2 ^ 64
+    → left ≡ (d + 2 ^ 64 - low) % 2 ^ 64 → under ≡ ltb d low
+    → left + low ≡ d + cond under (2 ^ 64) 0
+less_by small fits is below = grind only (small, fits, is, below)
+
+pub dividing-subtract_product-loop-i-init : needs.dividing-subtract_product-loop-i-init-goal
+dividing-subtract_product-loop-i-init known =
+    ((known.requires.are_digits.0, refl), omega only,
+      omega only (ap (λ it. it * known.args.y) (value_below-zero known.args.x.now)))
+
+pub dividing-subtract_product-loop-i-preserved : needs.dividing-subtract_product-loop-i-preserved-goal
+dividing-subtract_product-loop-i-preserved known =
+    let (keeps, _, so_far) = known.loop-i.invariant in
+    let now = known.loop-i.digits in
+    let i = known.loop-i.i in
+    let y = known.args.y in
+    let made = known.carrying_mul-low in
+    let less = known.overflowing_sub-left in
+    let (inside, is) = found known.args.x.now known.element-x.is in
+    let (here, was) = found now known.element-digits.is in
+    let next = known.i.is in
+    let below : value_below known.args.x.now (i + 1) * y
+        ≡ value_below known.args.x.now i * y + known.element-x.value * y * weight i =
+      ap (λ it. it * y) (value_below-suc known.args.x.now i
+          ∙ ap (λ it. value_below known.args.x.now i + it * weight i) is)
+      ∙ omega only in
+    let stepped = take_step now i _ known.element-x.value y _ _ known.loop-i.carry _ (value known.args.digits.old)
+        (value_below known.args.x.now i * y) less.result.1 here was made.ensures.value
+        (less_by known.ranges-digits.value made.range-field-0 less.ensures.value less.ensures.overflow) so_far in
+    (keeps_set keeps less.range-field-0, omega only (next, inside),
+      rw next
+        (ap (λ it. value (set now i less.result.0) + it) below ∙ stepped
+          ∙ ap (λ it. value known.args.digits.old + it * weight (i + 1)) (sym known.carry.is)))
+
+pub dividing-subtract_product-returns-clause-keeps : needs.dividing-subtract_product-returns-clause-keeps-goal
+dividing-subtract_product-returns-clause-keeps known =
+    subst (Keeps known.args.digits.old) (sym known.end-digits)
+      (keeps_set known.loop-i.invariant.0 known.overflowing_sub-left-2.range-field-0)
+
+-- The top digit takes what is still to be taken away.
+last_step : (now : List ℕ) (i d carry left all taken : ℕ) (under : Bool)
+    → i < length now
+    → get_or now i 0 ≡ d
+    → left + carry ≡ d + cond under (2 ^ 64) 0
+    → value now + taken ≡ all + carry * weight i
+    → value (set now i left) + taken ≡ all + cond under (weight (i + 1)) 0
+last_step now i d carry left all taken under inside is less so_far =
+    let whole : value (set now i left) + d * weight i ≡ value now + left * weight i =
+      ap (λ it. value (set now i left) + it * weight i) (sym is) ∙ value-set now i left inside in
+    go under (ap (λ it. it * weight i) less) whole
+  where
+    go : (under : Bool)
+        → (left + carry) * weight i ≡ (d + cond under (2 ^ 64) 0) * weight i
+        → value (set now i left) + d * weight i ≡ value now + left * weight i
+        → value (set now i left) + taken ≡ all + cond under (weight (i + 1)) 0
+    go false a b = omega only (so_far, a, b)
+    go true a b = omega only (so_far, a, b, weight-suc i)
+
+pub dividing-subtract_product-returns-clause-unnamed-2 : needs.dividing-subtract_product-returns-clause-unnamed-2-goal
+dividing-subtract_product-returns-clause-unnamed-2 known =
+    let (keeps, within, so_far) = known.loop-i.invariant in
+    let now = known.loop-i.digits in
+    let old = value known.args.digits.old in
+    let x = known.args.x.now in
+    let y = known.args.y in
+    let less = known.overflowing_sub-left-2 in
+    let (here, was) = found now known.element-digits.is in
+    let end : known.loop-i.i ≡ length x =
+      omega only (within, known.loop-i-test.is, known.len.ensures.value) in
+    let top : length x + 1 ≡ length known.args.digits.old = omega only (known.requires.room) in
+    ap (λ new. value new + value x * y) known.end-digits
+    ∙ ap (λ k. value (set now known.loop-i.i less.result.0) + value_below x k * y) (sym end)
+    ∙ last_step now known.loop-i.i _ known.loop-i.carry _ old (value_below x known.loop-i.i * y) less.result.1 here was
+        (less_by known.ranges-digits.value known.ranges-loop-i.carry less.ensures.value less.ensures.overflow) so_far
+    ∙ ap (λ k. old + cond less.result.1 (weight k) 0) (ap (λ k. k + 1) end ∙ top)
+
+-- ---- One digit of the quotient
+
+-- The two top digits of `d` and the three of `rest`, over digits that weigh less than `w`.
+mod _ (w d_low top next r_low high middle low : ℕ) (d_small : d_low < w) (r_small : r_low < w) where
+  top_is_less : next < 2 ^ 64
+      → r_low + ((high * 2 ^ 64 + middle) * 2 ^ 64 + low) * w < (d_low + (top * 2 ^ 64 + next) * w) * 2 ^ 64
+      → high ≤ top
+  top_is_less fits small =
+      let no : ¬ (top + 1 ≤ high) =
+        λ more.
+          omega only (small, d_small, mul-le-mul_right w fits, mul-le-mul_right w more) in
+      omega only (no)
+
+  guess_is_enough : (q : ℕ)
+      → (high * 2 ^ 64 + middle) * 2 ^ 64 + low < (q + 1) * (top * 2 ^ 64 + next)
+      → r_low + ((high * 2 ^ 64 + middle) * 2 ^ 64 + low) * w < (q + 1) * (d_low + (top * 2 ^ 64 + next) * w)
+  guess_is_enough q enough = omega only (r_small, mul-le-mul_right w enough)
+
+-- What the top digits say of the whole.
+two_tops : (xs : List ℕ) (n : ℕ) {top next : ℕ} → length xs ≡ n + 2
+    → get_or xs (n + 1) 0 ≡ top → get_or xs n 0 ≡ next
+    → value xs ≡ value_below xs n + (top * 2 ^ 64 + next) * weight n
+two_tops xs n {top} {next} long is_top is_next =
+    let last : n + 2 ≡ n + 1 + 1 = omega only in
+    ap (value_below xs) (long ∙ last) ∙ value_below-suc xs (n + 1)
+    ∙ ap (λ it. it + get_or xs (n + 1) 0 * weight (n + 1)) (value_below-suc xs n)
+    ∙ ap (λ it. value_below xs n + it * weight n + get_or xs (n + 1) 0 * weight (n + 1)) is_next
+    ∙ ap (λ it. value_below xs n + next * weight n + it * weight (n + 1)) is_top
+    ∙ omega only (ap (λ it. top * it) (weight-suc n))
+
+three_tops : (xs : List ℕ) (n : ℕ) {high middle low : ℕ} → length xs ≡ n + 3
+    → get_or xs (n + 2) 0 ≡ high → get_or xs (n + 1) 0 ≡ middle → get_or xs n 0 ≡ low
+    → value xs ≡ value_below xs n + ((high * 2 ^ 64 + middle) * 2 ^ 64 + low) * weight n
+three_tops xs n {high} {middle} {low} long is_high is_middle is_low =
+    let last : n + 3 ≡ n + 1 + 1 + 1 = omega only in
+    let two : n + 1 + 1 ≡ n + 2 = omega only in
+    ap (value_below xs) (long ∙ last) ∙ value_below-suc xs (n + 1 + 1)
+    ∙ omega only (value_below-suc xs (n + 1), value_below-suc xs n,
+        ap (λ it. it * weight (n + 1 + 1)) (ap (λ k. get_or xs k 0) two ∙ is_high),
+        ap (λ it. it * weight (n + 1)) is_middle, ap (λ it. it * weight n) is_low,
+        ap (λ it. high * it) (weight-suc (n + 1)), ap (λ it. high * it) (weight-suc n),
+        ap (λ it. middle * it) (weight-suc n))
+
+at_index : (xs : List ℕ) {i j x : ℕ} → i ≡ j → get_elem? xs i ≡ some x → get_or xs j 0 ≡ x
+at_index xs same is = ap (λ k. get_or xs k 0) (sym same) ∙ (found xs is).1
+
+-- What was read of both, before the guess.
+tops : {d rest : List ℕ} {few top next high middle low : ℕ}
+    → few ≡ length d → (2 ≤ length d) × (length rest ≡ length d + 1)
+    → get_elem? d (few - 1) ≡ some top → get_elem? d (few - 2) ≡ some next
+    → get_elem? rest few ≡ some high → get_elem? rest (few - 1) ≡ some middle → get_elem? rest (few - 2) ≡ some low
+    → let n = length d - 2 in
+      (value d ≡ value_below d n + (top * 2 ^ 64 + next) * weight n)
+        × (value rest ≡ value_below rest n + ((high * 2 ^ 64 + middle) * 2 ^ 64 + low) * weight n)
+tops {d} {rest} few (long, longer) is_top is_next is_high is_middle is_low =
+    let n = length d - 2 in
+    (two_tops d n (omega only (long)) (at_index d (omega only (few, long)) is_top)
+        (at_index d (omega only (few, long)) is_next),
+      three_tops rest n (omega only (long, longer)) (at_index rest (omega only (few, long)) is_high)
+        (at_index rest (omega only (few, long)) is_middle) (at_index rest (omega only (few, long)) is_low))
+
+pub dividing-next_digit-guess-digit-requires : needs.dividing-next_digit-guess-digit-requires-goal
+dividing-next_digit-guess-digit-requires known =
+    let d = known.args.divisor.now in
+    let rest = known.args.rest.old in
+    let n = length d - 2 in
+    let (is_d, is_rest) =
+        tops known.len-few.ensures.value known.requires.lengths known.element-divisor.is known.element-divisor-2.is
+        known.element-rest.is known.element-rest-2.is known.element-rest-3.is in
+    let (of_rest, of_d) = known.requires.are_digits in
+    let top = at_index d {j = length d - 1} (omega only (known.len-few.ensures.value)) known.element-divisor.is in
+    (omega only (known.requires.is_normal, top),
+      top_is_less (weight n) (value_below d n) known.element-divisor.value known.element-divisor-2.value
+        (value_below rest n) known.element-rest.value known.element-rest-2.value known.element-rest-3.value
+        (value_fits d n of_d) (value_fits rest n of_rest) known.ranges-divisor-2.value
+        (omega only (known.requires.small, is_d, is_rest)),
+      known.requires.top ∙ top)
+
+pub dividing-next_digit-loop-is_below-init : needs.dividing-next_digit-loop-is_below-init-goal
+dividing-next_digit-loop-is_below-init known =
+    let d = known.args.divisor.now in
+    let rest = known.args.rest.old in
+    let n = length d - 2 in
+    let digit = known.guess-digit.result in
+    let (is_d, is_rest) =
+        tops known.len-few.ensures.value known.requires.lengths known.element-divisor.is known.element-divisor-2.is
+        known.element-rest.is known.element-rest-2.is known.element-rest-3.is in
+    let (of_rest, of_d) = known.requires.are_digits in
+    let taken = known.subtract_product-is_below.ensures in
+    let enough : value rest < (digit + 1) * value d = elim known.guess-digit.ensures.value [
+          inl less ↦
+            let all = guess_is_enough (weight n) (value_below d n) known.element-divisor.value
+              known.element-divisor-2.value (value_below rest n) known.element-rest.value known.element-rest-2.value
+              known.element-rest-3.value (value_fits d n of_d) (value_fits rest n of_rest) digit less in
+            omega only (all, is_rest, ap (λ it. (digit + 1) * it) is_d)
+        | inr most ↦ omega only (known.requires.small, ap (λ it. (it + 1) * value d) most)
+        ] in
+    (taken.keeps,
+      omega only (taken.unnamed-2,
+        ap (λ k. cond known.subtract_product-is_below.result (weight k) 0) taken.keeps.1),
+      enough)
+
+-- As long as the rest is below 0, the digit can go down by 1.
+below_means : (now old d w digit : ℕ) {is_below : Bool}
+    → is_below ≡ true
+    → now < w
+    → now + digit * d ≡ old + cond is_below w 0
+    → (1 ≤ digit) × (now + digit * d ≡ old + w) × (old < digit * d)
+below_means now old d w digit is small so_far =
+    let here : now + digit * d ≡ old + w = so_far ∙ ap (λ b. old + cond b w 0) is in
+    (some digit here, here, omega only (here, small))
+  where
+    some : (digit : ℕ) → now + digit * d ≡ old + w → 1 ≤ digit
+    some zero here = absurd (omega only (here, small))
+    some (suc n) here = omega only
+
+pub dividing-next_digit-overflow_sub-digit : needs.dividing-next_digit-overflow_sub-digit-goal
+dividing-next_digit-overflow_sub-digit known =
+    let now = known.loop-is_below in
+    let d = value known.args.divisor.now in
+    let old = value known.args.rest.old in
+    let w = weight (length now.rest) in
+    let fits = value_fits now.rest (length now.rest) now.invariant.0.0 in
+    let (least, here, enough) =
+        below_means (value now.rest) old d w now.digit known.loop-is_below-test.is fits now.invariant.1 in
+    least
+
+pub dividing-next_digit-loop-is_below-preserved : needs.dividing-next_digit-loop-is_below-preserved-goal
+dividing-next_digit-loop-is_below-preserved known =
+    let now = known.loop-is_below in
+    let d = value known.args.divisor.now in
+    let old = value known.args.rest.old in
+    let w = weight (length now.rest) in
+    let fits = value_fits now.rest (length now.rest) now.invariant.0.0 in
+    let (least, here, enough) =
+        below_means (value now.rest) old d w now.digit known.loop-is_below-test.is fits now.invariant.1 in
+    let added = known.add_at.ensures in
+    let new = known.borrow-add_at.new in
+    let less : known.digit.result + 1 ≡ now.digit = omega only (known.digit.is, least) in
+    let more : value new + cond known.add_at.result w 0 ≡ value now.rest + d =
+      added.unnamed-2 ∙ ap (λ it. value now.rest + d * it) weight-zero ∙ omega only in
+    let keeps : Keeps known.args.rest.old new = (added.keeps.0, added.keeps.1 ∙ now.invariant.0.1) in
+    (keeps,
+      over known.add_at.result known.is_below.is more (omega only (here, ap (λ it. it * d) less))
+        ∙ ap (λ k. old + cond known.is_below.result (weight k) 0) (sym added.keeps.1),
+      subst (λ it. old < it * d) (sym less) enough)
+  where
+    over : {new now old d digit w : ℕ} {is_below : Bool} (result : Bool) → is_below ≡ not result
+        → new + cond result w 0 ≡ now + d
+        → now + (digit * d + d) ≡ old + w
+        → new + digit * d ≡ old + cond is_below w 0
+    over false is more here = omega only (more, here) ∙ ap (λ b. _ + cond b _ 0) (sym is)
+    over true is more here = omega only (more, here) ∙ ap (λ b. _ + cond b _ 0) (sym is)
+
+pub dividing-next_digit-loop-is_below-smaller : needs.dividing-next_digit-loop-is_below-smaller-goal
+dividing-next_digit-loop-is_below-smaller known =
+    less known.digit.is (dividing-next_digit-overflow_sub-digit known.at-overflow_sub-digit)
+  where
+    less : {a b : ℕ} → b ≡ a - 1 → 1 ≤ a → b < a
+    less is least = omega only (is, least)
+
+-- ---- Long division
+
+-- The part of the rest that gives the digit `i`. Its value is `part`, over `low` and under `high`.
+mod _ (d i few : ℕ) (low part high : ℕ)
+    (less : low + part * weight i + high * weight (i + few + 1) < d * weight (i + 1)) where
+  part_is_less : part < d * 2 ^ 64
+  part_is_less =
+      let no : ¬ (d * 2 ^ 64 ≤ part) =
+        λ more. omega only (less, mul-le-mul_right (weight i) more, ap (λ it. d * it) (weight-suc i)) in
+      omega only (no)
+
+  rest_is_less : (left : ℕ) → d < weight few → low < weight i → left < d
+      → low + left * weight i + high * weight (i + few + 1) < d * weight i
+  rest_is_less left fits small enough =
+      let room : d * weight (i + 1) ≤ weight few * weight (i + 1) = mul-le-mul_right (weight (i + 1)) (le_of_lt fits) in
+      let whole : weight few * weight (i + 1) ≡ weight (i + few + 1) =
+        sym (weight-add few (i + 1)) ∙ ap weight (omega only) in
+      let none : high ≡ 0 = nothing_above {low = low + part * weight i} {w = weight (i + few + 1)} refl
+        (omega only (less, room, whole)) in
+      omega only (ap (λ it. it * weight (i + few + 1)) none, small, mul-le-mul_right (weight i) enough)
+
+-- The digits `i` to `j` of the rest are lent, and come back.
+mod _ {rest part lent : List ℕ} {quotient d : ℕ} (i few : ℕ) (inside : i + few + 1 ≤ length rest)
+    (is : lent ≡ drop i (take (i + few + 1) rest)) (so_far : value rest < d * weight (i + 1)) where
+  order : i ≤ i + few + 1
+  order = omega only
+
+  parted : value rest ≡ value_below rest i + value lent * weight i + value (drop (i + few + 1) rest) * weight
+      (i + few + 1)
+  parted = value_parts rest i (i + few + 1) order inside
+      ∙ ap (λ it. value_below rest i + value it * weight i + value (drop (i + few + 1) rest) * weight (i + few + 1))
+        (sym is)
+
+  lent_small : value lent < d * 2 ^ 64
+  lent_small =
+      part_is_less d i few (value_below rest i) (value lent) (value (drop (i + few + 1) rest)) (omega only (parted,
+          so_far))
+
+  given_back : {new : List ℕ} → AreDigits rest → d < weight few
+      → Keeps lent part
+      → quotient * d + value part ≡ value lent
+      → value part < d
+      → new ≡ (take i (take (i + few + 1) rest) ++ part) ++ drop (i + few + 1) rest
+      → Keeps rest new × (value new + quotient * weight i * d ≡ value rest) × (value new < d * weight i)
+  given_back {new} fit fits (of_part, same) made small back =
+      let shape = same ∙ ap length is in
+      let after = value_replaced rest i (i + few + 1) order inside shape back in
+      (keeps_replaced rest i (i + few + 1) order inside fit (of_part, shape) back,
+        omega only (after, parted, ap (λ it. it * weight i) made),
+        omega only (after,
+          rest_is_less d i few (value_below rest i) (value lent) (value (drop (i + few + 1) rest))
+            (omega only (parted, so_far)) (value part) fits (value_fits rest i fit) small))
+
+pub dividing-divide_long-new-top-requires : needs.dividing-divide_long-new-top-requires-goal
+dividing-divide_long-new-top-requires known =
+    let d = known.args.divisor.now in
+    let top = at_index d {j = length d - 1} (omega only (known.len-few.ensures.value)) known.element-divisor.is in
+    omega only (known.requires.is_normal, top)
+
+pub dividing-divide_long-next_digit-deref_mut-requires-clause-top :
+    needs.dividing-divide_long-next_digit-deref_mut-requires-clause-top-goal
+dividing-divide_long-next_digit-deref_mut-requires-clause-top known =
+    let d = known.args.divisor.now in
+    known.new-top.ensures.value
+    ∙ sym (at_index d {j = length d - 1} (omega only (known.len-few.ensures.value)) known.element-divisor.is)
+
+pub dividing-divide_long-next_digit-deref_mut-requires-clause-are_digits :
+    needs.dividing-divide_long-next_digit-deref_mut-requires-clause-are_digits-goal
+dividing-divide_long-next_digit-deref_mut-requires-clause-are_digits known =
+    let rest = known.loop-i.rest in
+    (subst AreDigits (sym known.index.ensures.value.0)
+        (digits_drop known.i-2.result (digits_take _ known.loop-i.invariant.0.0)),
+      known.requires.are_digits.1)
+
+pub dividing-divide_long-next_digit-deref_mut-requires-clause-small :
+    needs.dividing-divide_long-next_digit-deref_mut-requires-clause-small-goal
+dividing-divide_long-next_digit-deref_mut-requires-clause-small known =
+    let (_, _, (within, long), _, _, so_far) = known.loop-i.invariant in
+    let next : known.loop-i.i ≡ known.i-2.result + 1 = omega only (known.i-2.is, known.loop-i-test.is) in
+    lent_small {part = []} {quotient = 0} known.i-2.result known.len-few.result (omega only (next, within, long))
+      known.index.ensures.value.0
+      (subst (λ k. value known.loop-i.rest < value known.args.divisor.now * weight k) next so_far)
+
+pub dividing-divide_long-loop-i-init : needs.dividing-divide_long-loop-i-init-goal
+dividing-divide_long-loop-i-init known =
+    let none = known.vec!from_zero-quotient.ensures.elements in
+    let long = known.vec!from_zero-quotient.ensures.len in
+    let i : known.i.result ≡ length known.args.rest.old - length known.args.divisor.now =
+      omega only (known.i.is, known.len.ensures.value, known.len-few.ensures.value) in
+    let zeros : AreZeros known.vec!from_zero-quotient.result =
+      λ j. ap (λ q. get_or q j 0) none ∙ zeros_replicate known.i.result j in
+    ((known.requires.are_digits.0, refl),
+      (λ j. omega only (zeros j)),
+      (omega only (long), omega only (long, i, known.requires.lengths.1, known.len-few.ensures.value)),
+      (λ j _. zeros j),
+      omega only (ap (λ it. it * value known.args.divisor.now) (all_zeros known.vec!from_zero-quotient.result
+        (length known.vec!from_zero-quotient.result) zeros)),
+      subst (λ k. value known.args.rest.old < value known.args.divisor.now * weight k) (sym i) known.requires.small)
+
+pub dividing-divide_long-loop-i-preserved : needs.dividing-divide_long-loop-i-preserved-goal
+dividing-divide_long-loop-i-preserved known =
+    let (keeps, of_quotient, (within, long), zeros, whole, small) = known.loop-i.invariant in
+    let rest = known.loop-i.rest in
+    let quotient = known.loop-i.quotient in
+    let i = known.i-2.result in
+    let few = known.len-few.result in
+    let d = value known.args.divisor.now in
+    let digit = known.next_digit-deref_mut.result in
+    let made = known.next_digit-deref_mut.ensures in
+    let next : known.loop-i.i ≡ i + 1 = omega only (known.i-2.is, known.loop-i-test.is) in
+    let fits : d < weight few =
+      subst (λ k. d < weight k) (sym known.len-few.ensures.value)
+        (value_fits known.args.divisor.now (length known.args.divisor.now) known.requires.are_digits.1) in
+    let (kept, sum, less) =
+      given_back i few (omega only (next, within, long)) known.index.ensures.value.0
+        (subst (λ k. value rest < d * weight k) next small) keeps.0 fits made.keeps made.unnamed-2 made.less
+        (known.index.ensures.value.1
+          ∙ ap (λ it. (take i (take (i + few + 1) rest) ++ it) ++ drop (i + few + 1) rest) known.end-value) in
+    let written : known.borrow-deref_mut.new ≡ set quotient i digit =
+      sym known.deref_mut.ensures.after ∙ known.end-value-2 ∙ ap (λ q. set q i digit) known.deref_mut.ensures.before in
+    let inside : i < length quotient = omega only (next, within) in
+    let more : value (set quotient i digit) ≡ value quotient + digit * weight i =
+      omega only (value-set quotient i digit inside, ap (λ it. it * weight i) (zeros i (omega only (next)))) in
+    ((kept.0, kept.1 ∙ keeps.1),
+      subst AreDigits (sym written) (digits_set of_quotient known.next_digit-deref_mut.range),
+      (omega only (ap length written, length-set quotient i digit, inside),
+        omega only (ap length written, length-set quotient i digit, long, kept.1)),
+      (λ j below.
+        ap (λ q. get_or q j 0) written ∙ get_or-set-ne quotient i j digit 0 (ne_of_gt below)
+        ∙ zeros j (omega only (below, next))),
+      ap (λ q. value q * d + value known.borrow-index.new) written
+      ∙ omega only (ap (λ it. it * d) more, sum, whole),
+      less)
+
+pub dividing-divide_long-returns-clause-less : needs.dividing-divide_long-returns-clause-less-goal
+dividing-divide_long-returns-clause-less known =
+    let (_, _, _, _, _, small) = known.loop-i.invariant in
+    let d = value known.args.divisor.now in
+    let zero : known.loop-i.i ≡ 0 = omega only (known.loop-i-test.is) in
+    subst (λ it. value it < d) (sym known.end-rest)
+      (omega only (small, ap (λ k. d * weight k) zero, ap (λ it. d * it) weight-zero))

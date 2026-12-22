@@ -1,0 +1,223 @@
+// Copyright 2026 The num-bigint-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Division: by one digit, and long division.
+
+use crate::adding::add_at;
+use crate::comparing::trim;
+use crate::count;
+use crate::multiplying::with_zero;
+use crate::reciprocal::{Divisor, TWO_64};
+use crate::scaling::{shift_down, shift_up};
+
+ghost { from native.List use get_or };
+
+/// Divides by `divisor` in place, and gives the rest.
+pub fn divide_by_digit(digits: &mut [u64], divisor: u64) -> u64
+    requires are_digits { specs.AreDigits digits.old }
+    requires { 0 < divisor }
+    ensures keeps { specs.Keeps digits.old digits.new }
+    ensures { specs.value digits.new ≡ specs.value digits.old / divisor }
+    ensures rest { result ≡ specs.value digits.old % divisor }
+{
+    // The inverse isn't worth its price for one digit.
+    if digits.len() == 1 {
+        let digit = digits[0];
+        digits[0] = digit / divisor;
+        return digit % divisor;
+    }
+    divide_by(digits, &Divisor::new(divisor))
+}
+
+/// The same with a divisor that has been made.
+pub fn divide_by(digits: &mut [u64], divisor: &Divisor) -> u64
+    requires are_digits { specs.AreDigits digits.old }
+    requires { 0 < divisor.now }
+    ensures keeps { specs.Keeps digits.old digits.new }
+    ensures { specs.value digits.new ≡ specs.value digits.old / divisor.now }
+    ensures rest { result ≡ specs.value digits.old % divisor.now }
+{
+    let mut rest = 0;
+    let mut i = digits.len();
+    while i > 0 {
+        i -= 1;
+        let (quotient, left) = divisor.divide(rest, digits[i]);
+        digits[i] = quotient;
+        rest = left;
+    }
+    rest
+}
+
+/// The rest of a division by `divisor`.
+pub fn rest_by_digit(digits: &[u64], divisor: u64) -> u64
+    requires are_digits { specs.AreDigits digits.now }
+    requires { 0 < divisor }
+    ensures { result ≡ specs.value digits.now % divisor }
+{
+    if digits.len() == 1 {
+        return digits[0] % divisor;
+    }
+    let by = Divisor::new(divisor);
+    let mut rest = 0;
+    let mut i = digits.len();
+    while i > 0 {
+        i -= 1;
+        let (_, left) = by.divide(rest, digits[i]);
+        rest = left;
+    }
+    rest
+}
+
+/// `a / b` and `a % b`, for a `b` with a top digit that isn't 0.
+pub fn div_rem(a: &[u64], b: &[u64]) -> (Vec<u64>, Vec<u64>)
+    requires are_digits { specs.AreDigits a.now × specs.AreDigits b.now }
+    requires { (0 < length b.now) × specs.IsTrimmed b.now }
+    ensures quotient { specs.Writes result.0 (specs.value a.now / specs.value b.now) }
+    ensures rest { specs.Writes result.1 (specs.value a.now % specs.value b.now) }
+{
+    let many = count(a);
+    let few = b.len();
+    if many < few {
+        let mut rest = a.to_vec();
+        trim(&mut rest);
+        return (Vec::new(), rest);
+    }
+    if few == 1 {
+        let mut quotient = a.to_vec();
+        let mut rest = vec![divide_by_digit(&mut quotient, b[0])];
+        trim(&mut quotient);
+        trim(&mut rest);
+        return (quotient, rest);
+    }
+
+    divide_shifted(a, b)
+}
+
+/// The same for a divisor of two digits or more. With its top bit set, a guess from its top digits is seldom wrong.
+fn divide_shifted(a: &[u64], b: &[u64]) -> (Vec<u64>, Vec<u64>)
+    requires are_digits { specs.AreDigits a.now × specs.AreDigits b.now }
+    requires { (2 ≤ length b.now) × (length b.now ≤ length a.now) × (length a.now ≤ 2 ^ 57) }
+    requires top { 0 < get_or b.now (length b.now - 1) 0 }
+    ensures quotient { specs.Writes result.0 (specs.value a.now / specs.value b.now) }
+    ensures rest { specs.Writes result.1 (specs.value a.now % specs.value b.now) }
+{
+    let few = b.len();
+    let bits = b[few - 1].leading_zeros();
+    let divisor = shifted(b, bits);
+    let mut rest = shifted(a, bits);
+    let mut quotient = divide_long(&mut rest, &divisor[..few]);
+    shift_down(&mut rest, bits);
+    trim(&mut quotient);
+    trim(&mut rest);
+    (quotient, rest)
+}
+
+/// `digits * 2^bits`, with one digit more.
+fn shifted(digits: &[u64], bits: u32) -> Vec<u64>
+    requires are_digits { specs.AreDigits digits.now }
+    requires { (bits < 64) × (length digits.now ≤ 2 ^ 57) }
+    ensures are_digits { specs.AreDigits result × (length result ≡ length digits.now + 1) }
+    ensures { specs.value result ≡ specs.value digits.now * 2 ^ bits }
+{
+    let mut shifted = with_zero(digits);
+    shift_up(&mut shifted, bits);
+    shifted
+}
+
+/// Long division. The rest stays in `rest`, below as many digits as `divisor` has.
+fn divide_long(rest: &mut [u64], divisor: &[u64]) -> Vec<u64>
+    requires are_digits { specs.AreDigits rest.old × specs.AreDigits divisor.now }
+    requires lengths { (2 ≤ length divisor.now) × (length divisor.now < length rest.old) }
+    requires is_normal { 2 ^ 63 ≤ get_or divisor.now (length divisor.now - 1) 0 }
+    requires small {
+        specs.value rest.old < specs.value divisor.now * specs.weight (length rest.old - length divisor.now)
+    }
+    ensures are_digits { specs.Keeps rest.old rest.new × specs.AreDigits result }
+    ensures { specs.value result * specs.value divisor.now + specs.value rest.new ≡ specs.value rest.old }
+    ensures less { specs.value rest.new < specs.value divisor.now }
+{
+    let few = divisor.len();
+    let top = Divisor::new(divisor[few - 1]);
+    let mut i = rest.len() - few;
+    let mut quotient = vec![0; i];
+    while i > 0 {
+        i -= 1;
+        quotient[i] = next_digit(&mut rest[i..i + few + 1], divisor, &top);
+    }
+    quotient
+}
+
+/// One digit of the quotient. It takes the product of this digit and `divisor` away from `rest`.
+#[inline]
+fn next_digit(rest: &mut [u64], divisor: &[u64], top: &Divisor) -> u64
+    requires are_digits { specs.AreDigits rest.old × specs.AreDigits divisor.now }
+    requires lengths { (2 ≤ length divisor.now) × (length rest.old ≡ length divisor.now + 1) }
+    requires is_normal { 2 ^ 63 ≤ get_or divisor.now (length divisor.now - 1) 0 }
+    requires top { top.now ≡ get_or divisor.now (length divisor.now - 1) 0 }
+    requires small { specs.value rest.old < specs.value divisor.now * 2 ^ 64 }
+    ensures keeps { specs.Keeps rest.old rest.new }
+    ensures { result * specs.value divisor.now + specs.value rest.new ≡ specs.value rest.old }
+    ensures less { specs.value rest.new < specs.value divisor.now }
+{
+    let few = divisor.len();
+    let mut digit = guess(
+        rest[few],
+        rest[few - 1],
+        rest[few - 2],
+        divisor[few - 1],
+        divisor[few - 2],
+        top,
+    );
+    let mut is_below = subtract_product(rest, divisor, digit);
+    while is_below {
+        digit -= 1;
+        is_below = !add_at(rest, 0, divisor);
+    }
+    digit
+}
+
+/// A guess at a digit of the quotient. It is never too small.
+#[inline]
+fn guess(high: u64, middle: u64, low: u64, top: u64, next: u64, by: &Divisor) -> u64
+    requires { (2 ^ 63 ≤ top) × (high ≤ top) × (by.now ≡ top) }
+    ensures {
+        (high * 2 ^ 64 + middle) * 2 ^ 64 + low < (result + 1) * (top * 2 ^ 64 + next)
+            ⊎ (result ≡ 2 ^ 64 - 1)
+    }
+{
+    if high == top {
+        return u64::MAX;
+    }
+    let (mut digit, left) = by.divide(high, middle);
+    let mut rest = left as u128;
+    while rest < TWO_64 && digit as u128 * next as u128 > rest * TWO_64 + low as u128 {
+        digit -= 1;
+        rest += top as u128;
+    }
+    digit
+}
+
+/// Takes `x * y` away, and gives whether it was too much.
+#[inline]
+fn subtract_product(digits: &mut [u64], x: &[u64], y: u64) -> bool
+    requires are_digits { specs.AreDigits digits.old × specs.AreDigits x.now }
+    requires room { length digits.old ≡ length x.now + 1 }
+    ensures keeps { specs.Keeps digits.old digits.new }
+    ensures {
+        specs.value digits.new + specs.value x.now * y
+            ≡ specs.value digits.old + cond result (specs.weight (length digits.old)) 0
+    }
+{
+    let mut carry = 0;
+    let mut i = 0;
+    while i < x.len() {
+        let (low, high) = x[i].carrying_mul(y, carry);
+        let (left, under) = digits[i].overflowing_sub(low);
+        digits[i] = left;
+        carry = high + under as u64;
+        i += 1;
+    }
+    let (left, under) = digits[i].overflowing_sub(carry);
+    digits[i] = left;
+    under
+}

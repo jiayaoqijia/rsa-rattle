@@ -1,0 +1,104 @@
+// Copyright 2026 The num-bigint-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Numbers from and to bytes, and from and to digits of 32 bits. The lowest comes first.
+
+use crate::comparing::trim;
+use crate::count;
+
+/// The number that the bytes write.
+pub fn of_bytes(bytes: &[u8]) -> Vec<u64>
+    ensures { specs.Writes result (specs.lowest_first 256 bytes.now) }
+{
+    let mut digits = Vec::with_capacity(bytes.len() / 8 + 1);
+    let mut rest = bytes;
+    while rest.len() >= 8 {
+        digits.push(eight(rest));
+        rest = &rest[8..];
+    }
+    digits.push(few(rest));
+    trim(&mut digits);
+    digits
+}
+
+/// The first 8 bytes.
+#[inline]
+fn eight(bytes: &[u8]) -> u64
+    requires { 8 ≤ length bytes.now }
+    ensures { result ≡ specs.lowest_first 256 (take 8 bytes.now) }
+{
+    match bytes.first_chunk::<8>() {
+        Some(chunk) => u64::from_le_bytes(*chunk),
+        None => 0,
+    }
+}
+
+/// All of fewer than 8 bytes.
+fn few(bytes: &[u8]) -> u64
+    requires { length bytes.now < 8 }
+    ensures { result ≡ specs.lowest_first 256 bytes.now }
+{
+    let mut number = 0;
+    let mut i = bytes.len();
+    while i > 0 {
+        i -= 1;
+        number = number * 256 + bytes[i] as u64;
+    }
+    number
+}
+
+/// The bytes of the number, with no zeros at the top.
+pub fn to_bytes(digits: &[u64]) -> Vec<u8>
+    requires { specs.AreDigits digits.now × specs.IsTrimmed digits.now }
+    ensures { specs.IsTrimmed result × (specs.lowest_first 256 result ≡ specs.value digits.now) }
+{
+    let mut bytes = Vec::with_capacity(count(digits) * 8);
+    let mut i = 0;
+    while i < digits.len() {
+        bytes.extend_from_slice(&digits[i].to_le_bytes());
+        i += 1;
+    }
+    let mut count = bytes.len();
+    while count > 0 && bytes[count - 1] == 0 {
+        count -= 1;
+    }
+    bytes.truncate(count);
+    bytes
+}
+
+/// The number that digits of 32 bits write.
+pub fn of_halves(halves: &[u32]) -> Vec<u64>
+    ensures { specs.Writes result (specs.lowest_first (2 ^ 32) halves.now) }
+{
+    let mut digits = Vec::with_capacity(halves.len() / 2 + 1);
+    let mut rest = halves;
+    while rest.len() >= 2 {
+        digits.push(rest[0] as u64 + rest[1] as u64 * 0x1_0000_0000);
+        rest = &rest[2..];
+    }
+    if rest.len() > 0 {
+        digits.push(rest[0] as u64);
+    }
+    trim(&mut digits);
+    digits
+}
+
+/// The digits of 32 bits, with no zeros at the top.
+pub fn to_halves(digits: &[u64]) -> Vec<u32>
+    requires { specs.AreDigits digits.now × specs.IsTrimmed digits.now }
+    ensures { specs.IsTrimmed result × (specs.lowest_first (2 ^ 32) result ≡ specs.value digits.now) }
+{
+    let mut halves = Vec::with_capacity(count(digits) * 2);
+    let mut i = 0;
+    while i < digits.len() {
+        halves.push((digits[i] % 0x1_0000_0000) as u32);
+        halves.push((digits[i] / 0x1_0000_0000) as u32);
+        i += 1;
+    }
+    let mut count = halves.len();
+    while count > 0 && halves[count - 1] == 0 {
+        count -= 1;
+    }
+    halves.truncate(count);
+    halves
+}

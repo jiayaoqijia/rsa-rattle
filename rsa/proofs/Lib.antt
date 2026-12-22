@@ -1,0 +1,20 @@
+-- Copyright 2026 The rsa-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Boxed
+pub mod Key
+pub mod Mgf
+pub mod Pkcs1v15
+pub mod Pss
+pub from Rattle.rsa.crate.proofs.Boxed use *
+pub from Rattle.rsa.crate.proofs.Key use *
+pub from Rattle.rsa.crate.proofs.Mgf use *
+pub from Rattle.rsa.crate.proofs.Pkcs1v15 use *
+pub from Rattle.rsa.crate.proofs.Pss use *
+
+from Rattle.core.specs.Lemmas.Auto use auto
+
+pub ruleset default_tactic = (auto)

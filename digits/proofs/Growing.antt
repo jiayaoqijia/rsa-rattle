@@ -1,0 +1,379 @@
+-- Copyright 2026 The num-bigint-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Sums, differences and shifts that take as much room as they need.
+from RattleGenerated.Prelude use ThisTarget
+mod Growing {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.digits.crate.needs {𝓁} as needs
+from Rattle.core.specs.Lemmas.Traits.Clone use equal_clones
+from Rattle.core.specs.Traits.Clone use Appends, AreClones, Equal, or_itself
+from Rattle.digits.crate.proofs.Products {𝓁} use no_borrow
+from Rattle.digits.crate.proofs.Quotients {𝓁} use appended, copied
+from Rattle.digits.specs use AreDigits, Writes, value, weight
+from Rattle.digits.specs.Lemmas.Values use
+    all_zeros, digits_append, digits_drop, digits_one, digits_take, quotient_of, digits_replicate, nil_writes,
+    trimmed_fits, value-append, value-nil, value-one, value_cut, value_fits, value_none, weight-add, weight-zero,
+    weight_in_bits, weight_mono, zeros_replicate
+from native.Bool use eqb, eqb-eq-true_iff
+from native.Bits use test_bit, test_bit_def, two-pow-lt-two-pow, two-pow-pos
+from native.List use
+    drop, drop_left, length, take_left, length-append, length-replicate, length-take_of_le, replicate, take,
+    take_of_length-le
+from native.Nat use mod-eq_of_lt, div-add-mod, div-div-eq-div-mul, div-eq_of_lt, mod-lt, mul-le-mul_left, pow-add
+from std.Bool use Bool, beq, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+unmoved : (n : ℕ) → n * weight 0 ≡ n
+unmoved n = ap (λ it. n * it) weight-zero ∙ omega only
+
+times_zero : {n : ℕ} (w : ℕ) → n ≡ 0 → n * w ≡ 0
+times_zero w none = omega only (ap (λ it. it * w) none)
+
+pub same_digits : (xs ys : List ℕ) → AreClones (or_itself Equal) xs ys → ys ≡ xs
+same_digits [] [] _ = refl
+same_digits (x ∷ xs) (y ∷ ys) (is, rest) =
+    let first : y ≡ x = elim is [ inl e ↦ e | inr e ↦ e ] in
+    ap (λ it. it ∷ ys) first ∙ ap (λ it. x ∷ it) (same_digits xs ys rest)
+same_digits [] (_ ∷ _) never = absurd never
+same_digits (_ ∷ _) [] never = absurd never
+
+-- Zeros at the top change nothing.
+pub resized : {old new : List ℕ} {n : ℕ} → AreDigits old → length old ≤ n
+    → Appends (or_itself Equal) (take n old) (replicate (n - length old) 0) new
+    → AreDigits new × (length new ≡ n) × (value new ≡ value old)
+resized {old} {new} {n} fit shorter (clones, same, is) =
+    let k = n - length old in
+    let zeros : clones ≡ replicate k 0 =
+      same_digits (replicate k 0) clones same in
+    let whole : new ≡ old ++ replicate k 0 =
+      is ∙ ap (λ it. it ++ clones) (take_of_length-le old shorter) ∙ ap (λ it. old ++ it) zeros in
+    let none = all_zeros (replicate k 0) (length (replicate k 0)) (zeros_replicate k) in
+    (subst AreDigits (sym whole) (digits_append fit (digits_replicate k (omega only))),
+      ap length whole ∙ length-append old (replicate k 0) ∙ omega only (length-replicate {A = ℕ} k 0, shorter),
+      ap value whole ∙ value-append old (replicate k 0)
+        ∙ ap (λ it. value old + it * weight (length old)) none ∙ omega only)
+
+longer : (known : needs.growing-lengthen-known-1)
+    → (AreDigits known.args.digits.new × known.args.len ≤ length known.args.digits.new)
+      × (value known.args.digits.new ≡ value known.args.digits.old)
+longer known =
+    let now = known.args.digits.new in
+    elim known.if-len-len.branch [
+      inl way ↦
+        let made = resized known.requires (omega only (way.if-len-len.is, known.len.ensures.value))
+          way.resize.ensures.value in
+        ((made.0, omega only (made.1)), made.2)
+    | inr way ↦
+        ((subst AreDigits (sym way.end-digits) known.requires,
+            omega only (ap (length {A = ℕ}) way.end-digits, way.if-len-len.is, known.len.ensures.value)),
+          ap value way.end-digits)
+    ]
+
+pub growing-lengthen-returns-clause-room : needs.growing-lengthen-returns-clause-room-goal
+growing-lengthen-returns-clause-room known = (longer known).0
+
+pub growing-lengthen-returns-clause-unnamed-2 : needs.growing-lengthen-returns-clause-unnamed-2-goal
+growing-lengthen-returns-clause-unnamed-2 known = (longer known).1
+
+pub growing-add_and_carry-add_at-requires-clause-are_digits :
+    needs.growing-add_and_carry-add_at-requires-clause-are_digits-goal
+growing-add_and_carry-add_at-requires-clause-are_digits known =
+    (subst AreDigits (sym known.deref_mut.ensures.before) known.requires.unnamed-1.0, known.requires.unnamed-1.1)
+
+pub growing-add_and_carry-returns : needs.growing-add_and_carry-returns-goal
+growing-add_and_carry-returns known =
+    let before = known.deref_mut.ensures.before in
+    let after = known.deref_mut.ensures.after in
+    let now = known.borrow-deref_mut.new in
+    let total = value known.args.digits.old + value known.args.other.now * weight known.args.at in
+    let keeps = known.add_at.ensures.keeps in
+    let is : value now + cond known.add_at.result (weight (length now)) 0 ≡ total =
+      ap (λ it. it + cond known.add_at.result (weight (length now)) 0) (ap value (sym after))
+      ∙ ap (λ n. value known.deref_mut.result.new + cond known.add_at.result (weight n) 0)
+          (ap length (sym after) ∙ keeps.1)
+      ∙ known.add_at.ensures.unnamed-2
+      ∙ ap (λ it. it + value known.args.other.now * weight known.args.at) (ap value before) in
+    let fit : AreDigits now = subst AreDigits after keeps.0 in
+    elim known.if-add_at.branch [
+      inl way ↦
+        let made = way.push.ensures.value in
+        (subst AreDigits (sym made) (digits_append fit (digits_one (omega only))),
+          ap value made ∙ value-append now [ 1 ]
+            ∙ ap (λ it. value now + it * weight (length now)) (value-one 1)
+            ∙ omega only (is, ap (λ c. cond c (weight (length now)) 0) way.if-add_at.is))
+    | inr way ↦
+        (subst AreDigits (sym way.end-digits) fit,
+          ap value way.end-digits ∙ omega only (is, ap (λ c. cond c (weight (length now)) 0) way.if-add_at.is))
+    ]
+
+pub growing-add_to-trim-requires : needs.growing-add_to-trim-requires-goal
+growing-add_to-trim-requires known = known.add_and_carry.ensures.value.0
+
+pub growing-add_to-returns : needs.growing-add_to-returns-goal
+growing-add_to-returns known =
+    subst (Writes known.args.digits.new)
+      (known.add_and_carry.ensures.value.1
+        ∙ omega only (known.lengthen.ensures.unnamed-2, unmoved (value known.args.other.now)))
+      known.trim.ensures.value
+
+pub growing-sum-returns : needs.growing-sum-returns-goal
+growing-sum-returns known =
+    let copy = appended known.with_capacity-sum.ensures.value known.extend_from_slice.ensures.value in
+    let x = value known.args.x.now in
+    let y = value known.args.y.now in
+    let parts : value known.if-len-len.value-field-0.now + value known.if-len-len.value-field-1.now ≡ x + y =
+      elim known.if-len-len.branch [
+        inl way ↦
+          omega only (ap (λ it. value it.now) way.value-field-0-is, ap (λ it. value it.now) way.value-field-1-is)
+      | inr way ↦
+          omega only (ap (λ it. value it.now) way.value-field-0-is, ap (λ it. value it.now) way.value-field-1-is)
+      ] in
+    subst (Writes known.borrow-trim.new)
+      (known.add_and_carry.ensures.value.1
+        ∙ omega only (ap value copy, unmoved (value known.if-len-len.value-field-1.now), parts))
+      known.trim.ensures.value
+
+pub growing-subtract_from-subtract_at-requires-clause-room :
+    needs.growing-subtract_from-subtract_at-requires-clause-room-goal
+growing-subtract_from-subtract_at-requires-clause-room known =
+    let before = known.deref_mut.ensures.before in
+    let old = known.args.digits.old in
+    let less = value_fits old (length old) known.requires.unnamed-1.0 in
+    let fits = trimmed_fits known.args.other.now (length old) known.requires.unnamed-1.2
+      (omega only (less, known.requires.enough)) in
+    omega only (fits, ap length before)
+
+pub growing-subtract_from-returns : needs.growing-subtract_from-returns-goal
+growing-subtract_from-returns known =
+    let before = ap value known.deref_mut.ensures.before in
+    let after = known.deref_mut.ensures.after in
+    let keeps = known.subtract_at.ensures.keeps in
+    let other = value known.args.other.now in
+    let new = known.deref_mut.result.new in
+    let is : value new ≡ value known.args.digits.old - other =
+      no_borrow known.subtract_at.result known.subtract_at.ensures.unnamed-2
+        (omega only (unmoved other, known.requires.enough, before))
+        (subst (λ n. value new < weight n) keeps.1 (value_fits new (length new) keeps.0))
+      ∙ omega only (unmoved other, before) in
+    subst (Writes known.args.digits.new) (ap value (sym after) ∙ is) known.trim.ensures.value
+
+-- ---- Shifts
+
+-- A shift by whole digits, and then by bits.
+shift_in_parts : (bits : ℕ) → weight (bits / 64) * 2 ^ (bits % 64) ≡ 2 ^ bits
+shift_in_parts bits =
+    ap (λ it. it * 2 ^ (bits % 64)) (weight_in_bits (bits / 64)) ∙ sym (pow-add 2 (64 * (bits / 64)) (bits % 64))
+    ∙ ap (λ it. 2 ^ it) (omega only (div-add-mod bits 64))
+
+pub growing-shifted_up-returns-then-is_empty : needs.growing-shifted_up-returns-then-is_empty-goal
+growing-shifted_up-returns-then-is_empty known =
+    let digits = known.args.digits.now in
+    let none : value digits ≡ 0 =
+      value_none digits ((eqb-eq-true_iff (length digits) 0).0 (sym known.is_empty.ensures.value
+          ∙ known.if-is_empty.is)) in
+    subst (λ xs. Writes xs (value digits * 2 ^ known.args.bits)) (sym known.new.ensures.value)
+      (subst (Writes []) (sym (times_zero (2 ^ known.args.bits) none)) nil_writes)
+
+pub added : {old other new : List ℕ} → Appends Equal old other new → new ≡ old ++ other
+added {old} {other} (clones, same, is) = is ∙ ap (λ it. old ++ it) (equal_clones other clones same)
+
+-- Whole digits of zeros come first, and then `digits`.
+zeros_first : (known : needs.growing-shifted_up-known-8)
+    → let zeros = known.borrow-resize.new in
+      AreDigits zeros × ((length zeros ≡ known.whole.result) × (value zeros ≡ 0)
+        × (known.deref_mut.result.old ≡ zeros ++ known.args.digits.now))
+      × (known.index.result.old ≡ known.args.digits.now)
+zeros_first known =
+    let zeros = known.borrow-resize.new in
+    let digits = known.args.digits.now in
+    let none = known.with_capacity-shifted.ensures.value in
+    let made = resized {old = []} {n = known.whole.result} nil_writes.0 (omega only)
+      (subst (λ old. Appends (or_itself Equal) (take known.whole.result old)
+          (replicate (known.whole.result - length old) 0) zeros) none known.resize.ensures.value) in
+    let whole = known.deref_mut.ensures.before ∙ added known.extend_from_slice.ensures.value in
+    (made.0, (made.1, made.2 ∙ value-nil, whole),
+      known.index.ensures.value.0 ∙ ap (drop known.whole.result) whole
+      ∙ subst (λ n. drop n (zeros ++ digits) ≡ digits) made.1 (drop_left zeros digits))
+
+pub growing-shifted_down-returns-then-whole-len : needs.growing-shifted_down-returns-then-whole-len-goal
+growing-shifted_down-returns-then-whole-len known =
+    let digits = known.args.digits.now in
+    let bits = known.args.bits in
+    let few : value digits < 2 ^ bits =
+      omega only (value_fits digits (length digits) known.requires,
+        weight_mono {i = length digits} {j = bits / 64} (omega only (known.if-whole-len.is, known.len.ensures.value,
+            known.whole.is)),
+        shift_in_parts bits, mul-le-mul_left (weight (bits / 64)) (two-pow-pos (bits % 64))) in
+    subst (λ xs. Writes xs (value digits / 2 ^ bits)) (sym known.new.ensures.value)
+      (subst (Writes []) (sym (div-eq_of_lt few)) nil_writes)
+
+pub growing-shifted_down-shift_down-requires-clause-are_digits :
+    needs.growing-shifted_down-shift_down-requires-clause-are_digits-goal
+growing-shifted_down-shift_down-requires-clause-are_digits known =
+    subst AreDigits (sym (known.deref_mut.ensures.before ∙ copied known.to_vec-shifted.ensures.value))
+      (subst AreDigits (sym known.index.ensures.value) (digits_drop _ known.requires))
+
+pub growing-shifted_down-returns : needs.growing-shifted_down-returns-goal
+growing-shifted_down-returns known =
+    let digits = known.args.digits.now in
+    let bits = known.args.bits in
+    let whole = known.whole.result in
+    let inside : whole ≤ length digits = omega only (known.if-whole-len.is, known.len.ensures.value) in
+    let cut : value digits / weight whole ≡ value (drop whole digits) =
+      ap (λ it. it / weight whole) (value_cut digits whole inside)
+      ∙ quotient_of (value (drop whole digits)) (value (take whole digits))
+          (subst (λ n. value (take whole digits) < weight n) (length-take_of_le whole digits inside)
+            (value_fits (take whole digits) (length (take whole digits)) (digits_take whole known.requires))) in
+    let old : value known.deref_mut.result.old ≡ value (drop whole digits) =
+      ap value (known.deref_mut.ensures.before ∙ copied known.to_vec-shifted.ensures.value
+          ∙ known.index.ensures.value) in
+    subst (Writes known.borrow-trim.new)
+      (ap value (sym known.deref_mut.ensures.after) ∙ known.shift_down.ensures.unnamed-2
+        ∙ ap (λ it. it / 2 ^ (bits % 64)) (old ∙ sym cut)
+        ∙ div-div-eq-div-mul (value digits) (weight whole) (2 ^ (bits % 64))
+        ∙ ap (λ it. value digits / it) (ap (λ w. weight w * 2 ^ (bits % 64)) known.whole.is ∙ shift_in_parts bits))
+      known.trim.ensures.value
+
+pub growing-shifted_up-shift_up-carry-requires-clause-are_digits :
+    needs.growing-shifted_up-shift_up-carry-requires-clause-are_digits-goal
+growing-shifted_up-shift_up-carry-requires-clause-are_digits known =
+    subst AreDigits (sym (zeros_first known).2) known.requires
+
+-- All digits, with what is carried out of the top.
+moved : (known : needs.growing-shifted_up-known-10)
+    → AreDigits known.borrow-push.new
+      × (value known.borrow-push.new ≡ value known.args.digits.now * 2 ^ known.args.bits)
+moved known =
+    let before = known.at-shift_up-carry-requires-clause-are_digits in
+    let (fit, (long, none, whole), part) = zeros_first before in
+    let zeros = known.borrow-resize.new in
+    let digits = known.args.digits.now in
+    let high = known.borrow.new in
+    let carry = known.shift_up-carry.result in
+    let some = known.args.bits % 64 in
+    let w = weight known.whole.result in
+    let n = length digits in
+    let made = known.shift_up-carry.ensures in
+    let high_fit : AreDigits high = made.keeps.0 in
+    let same_long : length high ≡ n = made.keeps.1 ∙ ap length part in
+    let now : known.borrow-deref_mut.new ≡ zeros ++ high =
+      sym known.deref_mut.ensures.after ∙ known.index.ensures.value.1
+      ∙ ap (λ it. it ++ known.index.result.new)
+          (ap (take known.whole.result) whole
+            ∙ subst (λ k. take k (zeros ++ digits) ≡ zeros) long (take_left zeros digits))
+      ∙ ap (λ it. zeros ++ it) known.end-value in
+    let all = known.push.ensures.value in
+    let sum : value high + carry * weight n ≡ value digits * 2 ^ some =
+      ap (λ k. value high + carry * weight k) (sym (ap length part)) ∙ made.unnamed-2
+      ∙ ap (λ xs. value xs * 2 ^ some) part in
+    let low : value known.borrow-deref_mut.new ≡ value high * w =
+      ap value now ∙ value-append zeros high ∙ ap (λ k. value zeros + value high * weight k) long ∙ omega only (none) in
+    let longer : weight (length known.borrow-deref_mut.new) ≡ w * weight n =
+      ap (λ xs. weight (length xs)) now ∙ ap weight (length-append zeros high ∙ omega only (long, same_long))
+      ∙ weight-add known.whole.result n in
+    (subst AreDigits (sym all)
+        (digits_append (subst AreDigits (sym now) (digits_append fit high_fit))
+            (digits_one known.shift_up-carry.range)),
+      ap value all ∙ value-append known.borrow-deref_mut.new [ carry ]
+        ∙ ap (λ it. value known.borrow-deref_mut.new + it * weight (length known.borrow-deref_mut.new))
+          (value-one carry)
+        ∙ omega only (low, ap (λ it. carry * it) longer, ap (λ it. it * w) sum,
+            ap (λ it. value digits * it) (ap (λ k. weight k * 2 ^ some) known.whole.is
+                ∙ shift_in_parts known.args.bits)))
+
+pub growing-shifted_up-trim-requires : needs.growing-shifted_up-trim-requires-goal
+growing-shifted_up-trim-requires known = (moved known).0
+
+pub growing-shifted_up-returns : needs.growing-shifted_up-returns-goal
+growing-shifted_up-returns known =
+    subst (Writes known.borrow-trim.new) (moved known.at-trim-requires).1 known.trim.ensures.value
+
+-- ---- One bit
+
+-- A bit within its digit.
+placed_bit : (i : ℕ) → value [ 1 * 2 ^ (i % 64) % 2 ^ 64 ] * weight (i / 64) ≡ 2 ^ i
+placed_bit i =
+    let small : i % 64 < 64 = mod-lt i (omega only) in
+    ap (λ it. it * weight (i / 64))
+        (value-one (1 * 2 ^ (i % 64) % 2 ^ 64)
+          ∙ ap (λ it. it % 2 ^ 64) {y = 2 ^ (i % 64)} (omega only)
+          ∙ mod-eq_of_lt (two-pow-lt-two-pow (i % 64) 64 small))
+    ∙ omega only (shift_in_parts i)
+
+-- A number with this bit is at least as large, and has the digit that the bit is in.
+bit_counts : (n i : ℕ) → test_bit n i ≡ true → 2 ^ i ≤ n
+bit_counts n i set =
+    let cases : (n < 2 ^ i) ⊎ (2 ^ i ≤ n) = omega only in
+    elim cases [
+      inl small ↦
+        let none : test_bit n i ≡ false = test_bit_def n i ∙ ap (λ it. eqb (it % 2) 1) (div-eq_of_lt small) in
+        absurd (cc only (none, set))
+    | inr enough ↦ enough
+    ]
+
+digit_is_there : (xs : List ℕ) (i : ℕ) → AreDigits xs → 2 ^ i ≤ value xs → i / 64 + 1 ≤ length xs
+digit_is_there xs i fit enough =
+    let cases : (i / 64 + 1 ≤ length xs) ⊎ (length xs ≤ i / 64) = omega only in
+    let one = two-pow-pos (i % 64) in
+    elim cases [
+      inl there ↦ there
+    | inr above ↦
+        absurd (omega only (value_fits xs (length xs) fit, weight_mono above, enough, shift_in_parts i,
+          mul-le-mul_left (weight (i / 64)) one))
+    ]
+
+pub growing-set_bit-subtract_at-requires-clause-room : needs.growing-set_bit-subtract_at-requires-clause-room-goal
+growing-set_bit-subtract_at-requires-clause-room known =
+    let old = known.args.digits.old in
+    let has : test_bit (value old) known.args.i ≡ true =
+      sym (known.has_bit.ensures.value ∙ ap (λ xs. test_bit (value xs) known.args.i) known.deref.ensures.value)
+      ∙ apart known.has_bit.result known.if-has_bit-value.is known.if-value.is in
+    omega only (digit_is_there old known.args.i known.requires.0 (bit_counts (value old) known.args.i has),
+      known.at.is, ap length known.deref_mut.ensures.before)
+  where
+    apart : (has : Bool) {value : Bool} → beq has value ≡ false → value ≡ false → has ≡ true
+    apart true _ _ = refl
+    apart false {value} differs off = absurd (cc only (differs, ap (beq false) off))
+
+pub growing-set_bit-returns : needs.growing-set_bit-returns-goal
+growing-set_bit-returns known =
+    let old = known.args.digits.old in
+    let i = known.args.i in
+    let one = known.one.result in
+    let before = known.has_bit.ensures.value ∙ ap (λ xs. test_bit (value xs) i) known.deref.ensures.value in
+    let place : value [ one ] * weight known.at.result ≡ 2 ^ i =
+      ap (λ it. value [ one ] * weight it) known.at.is
+      ∙ ap (λ it. value [ it ] * weight (i / 64)) known.one.is ∙ placed_bit i in
+    let (fit, trimmed, is) = known.trim.ensures.value in
+    (fit, trimmed,
+      elim known.if-value.branch [
+        inl way ↦
+          let had : test_bit (value old) i ≡ false =
+            sym before ∙ off known.has_bit.result known.if-has_bit-value.is way.if-value.is in
+          omega only (is, ap value way.digits-is, way.add_and_carry.ensures.value.1, way.lengthen.ensures.unnamed-2,
+              place,
+            ap (λ it. cond it (2 ^ i) 0) had, ap (λ it. cond it (2 ^ i) 0) way.if-value.is)
+      | inr way ↦
+          let had : test_bit (value old) i ≡ true =
+            sym before ∙ on known.has_bit.result known.if-has_bit-value.is way.if-value.is in
+          let enough = bit_counts (value old) i had in
+          let new = way.deref_mut.result.new in
+          let keeps = way.subtract_at.ensures.keeps in
+          let start = ap value way.deref_mut.ensures.before in
+          let less = no_borrow way.subtract_at.result way.subtract_at.ensures.unnamed-2
+            (omega only (place, enough, start))
+            (subst (λ n. value new < weight n) keeps.1 (value_fits new (length new) keeps.0)) in
+          omega only (is, ap value way.digits-is, ap value way.deref_mut.ensures.after, less, start, place, enough,
+            ap (λ it. cond it (2 ^ i) 0) had, ap (λ it. cond it (2 ^ i) 0) way.if-value.is)
+      ])
+  where
+    on : (has : Bool) {value : Bool} → beq has value ≡ false → value ≡ false → has ≡ true
+    on true _ _ = refl
+    on false {value} differs is_off = absurd (cc only (differs, ap (beq false) is_off))
+    off : (has : Bool) {value : Bool} → beq has value ≡ false → value ≡ true → has ≡ false
+    off false _ _ = refl
+    off true {value} differs is_on = absurd (cc only (differs, ap (beq true) is_on))

@@ -1,0 +1,12 @@
+{
+  "name": "rsa-rattle",
+  "version": "0.1.0",
+  "description": "Use rsa-rattle, proved RSA signatures of RFC 8017 for Rattle: checking and making PKCS#1 v1.5 and PSS signatures with SHA-2, and the checks of keys of the Rust crate rsa.",
+  "author": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "license": "GPL-3.0-only",
+  "homepage": "https://github.com/jiayaoqijia/rsa-rattle",
+  "repository": "https://github.com/jiayaoqijia/rsa-rattle"
+}
